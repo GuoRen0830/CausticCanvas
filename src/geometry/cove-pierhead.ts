@@ -3,6 +3,27 @@ import { HarborMesh } from './cove-quayside'
 type Point = [number, number, number]
 const turn = 2*Math.PI
 
+// Preserve the spun profile at the crown, shoulder and drip edge. A harmonic
+// mean of neighboring slopes rounds the gores without overshooting a lip.
+function spunProfile(guides: [number,number][], subdivisions: number) {
+  const slopes=guides.slice(1).map(([h,r],i) => (r-guides[i][1])/(h-guides[i][0]))
+  const tangents=guides.map((_,i) => {
+    if (i===0 || i===slopes.length) return slopes[i===0 ? 0 : i-1]
+    const left=slopes[i-1], right=slopes[i]
+    return left*right>0 ? 2*left*right/(left+right) : 0
+  })
+  const rings: [number,number][]=[guides[0]]
+  for (let i=0; i<slopes.length; i++) {
+    const [h0,r0]=guides[i], [h1,r1]=guides[i+1], dh=h1-h0
+    for (let j=1; j<=subdivisions; j++) {
+      const t=j/subdivisions, s=1-t
+      rings.push([h0+t*dh,s*s*(1+2*t)*r0+t*t*(3-2*t)*r1+
+        dh*(t*s*s*tangents[i]-t*t*s*tangents[i+1])])
+    }
+  }
+  return rings
+}
+
 // The access door faces the path back along the breakwater. Keeping the tower
 // self-contained also keeps the rest of the inner harbor free for painting.
 export function makePierhead(mesh: HarborMesh, x: number, z: number) {
@@ -10,7 +31,8 @@ export function makePierhead(mesh: HarborMesh, x: number, z: number) {
   const at = (angle: number, r: number, y: number): Point =>
     [x+r*Math.cos(angle),y,z+r*Math.sin(angle)]
   const radiusAt = (y: number) => 0.422 - 0.083*(y-0.627)
-  const drum = (mat: string, rings: [number,number][], sides=24) => mesh.column(mat,x,z,rings,sides)
+  const drum = (mat: string, rings: [number,number][], sides=32) =>
+    mesh.column(mat,x,z,rings,sides,mat==='tidal stone' || mat==='capstone' ? undefined : 'smooth')
 
   function sector(mat: string, a: number, b: number, inner: number, outer: number,
     y: number, depth: number) {
@@ -117,8 +139,8 @@ export function makePierhead(mesh: HarborMesh, x: number, z: number) {
   }
   for (let i=1; i<rail.length; i++) mesh.beam('aged zinc',rail[i-1],rail[i],0.023,0.023)
 
-  drum('beacon oxblood',[[1.807,0.324],[1.838,0.339],[1.859,0.339]],16)
-  drum('aged zinc',[[1.814,0.348],[1.849,0.468],[1.862,0.468]],20)
+  drum('beacon oxblood',[[1.807,0.324],[1.838,0.339],[1.859,0.339]],40)
+  drum('aged zinc',[[1.814,0.348],[1.845,0.462],[1.851,0.468],[1.859,0.468],[1.862,0.464]],48)
   const gate=start+sweep
   for (let i=0; i<16; i++) {
     const a=gate+i*turn/16, b=a+turn/16
@@ -133,16 +155,16 @@ export function makePierhead(mesh: HarborMesh, x: number, z: number) {
   mesh.beam('aged zinc',railEnd,at(gate,0.451,2.096),0.023,0.023)
 
   // Clear gaps between mullions let the fluted amber optic read from either bank.
-  drum('verdigris',[[1.860,0.272],[1.900,0.284],[1.944,0.260],[2.002,0.256]],12)
-  drum('lens brass',[[2.000,0.189],[2.017,0.196],[2.042,0.149]],16)
+  drum('verdigris',[[1.860,0.272],[1.900,0.284],[1.944,0.260],[2.002,0.256]],40)
+  drum('lens brass',[[2.000,0.189],[2.012,0.196],[2.017,0.195],[2.042,0.149]],40)
   const lens: [number,number][] = [[2.042,0.126]]
   for (let i=0; i<8; i++) {
     const t=i/7, y=2.05+i*0.034, r=0.127+0.043*Math.sin(t*Math.PI)
     lens.push([y,r],[y+0.008,r+0.016],[y+0.027,r])
   }
   lens.push([2.331,0.112])
-  drum('lantern amber',lens,32)
-  drum('lens brass',[[2.324,0.13],[2.339,0.129],[2.353,0.077]],16)
+  drum('lantern amber',lens,64)
+  drum('lens brass',[[2.324,0.13],[2.339,0.129],[2.353,0.077]],40)
   for (let i=0; i<8; i++) {
     const a=entry+halfFace+i*turn/8, b=a+turn/8
     mesh.beam('wrought iron',at(a,0.244,1.992),at(a,0.244,2.390),0.023,0.025)
@@ -151,18 +173,24 @@ export function makePierhead(mesh: HarborMesh, x: number, z: number) {
   }
   // The ogee copper roof is spun in gores. Raised seams follow the change of
   // profile into the vented crown and catch oblique light.
-  const roof: [number,number][] = [[2.382,0.259],[2.396,0.336],[2.414,0.345],[2.433,0.335],
-    [2.477,0.275],[2.529,0.250],[2.581,0.207],[2.621,0.139],[2.639,0.074]]
-  drum('verdigris',roof,24)
+  const roof=spunProfile([[2.382,0.259],[2.396,0.336],[2.414,0.345],[2.433,0.335],
+    [2.477,0.275],[2.529,0.250],[2.581,0.207],[2.621,0.139],[2.639,0.074]],3)
+  drum('verdigris',roof,72)
   for (let i=0; i<12; i++) {
-    const a=i*turn/12
-    for (let j=3; j<roof.length; j++) {
-      const [h0,r0]=roof[j-1],[h1,r1]=roof[j]
-      mesh.beam('weathered zinc',at(a,r0+0.004,h0+0.002),at(a,r1+0.004,h1+0.002),0.009,0.008)
+    const a=i*turn/12, rings=roof.filter(([y]) => y>=2.414)
+    const width=[-0.0055,-0.0018,0.0018,0.0055], relief=[-0.0004,0.0045,0.0045,-0.0004]
+    for (let j=1; j<rings.length; j++) for (let k=1; k<width.length; k++) {
+      const points: Point[]=[], uvs: [number,number][]=[]
+      for (const [row,col] of [[j-1,k-1],[j-1,k],[j,k],[j,k-1]]) {
+        const [y,r]=rings[row], d=relief[col]
+        points.push(at(a+width[col]/r,r+d,y+d))
+        uvs.push([y*1.6,width[col]*2])
+      }
+      mesh.face('weathered zinc',points,[Math.cos(a),1,Math.sin(a)],undefined,uvs)
     }
   }
-  drum('lens brass',[[2.638,0.079],[2.656,0.081],[2.666,0.063]],16)
+  drum('lens brass',[[2.638,0.079],[2.648,0.082],[2.656,0.081],[2.666,0.063]],40)
   for (let i=0; i<8; i++) mesh.beam('wrought iron',at(i*turn/8,0.058,2.661),at(i*turn/8,0.058,2.717),0.012,0.013)
-  drum('verdigris',[[2.710,0.076],[2.721,0.084],[2.752,0.048],[2.766,0.020]],16)
-  drum('lens brass',[[2.761,0.019],[2.795,0.022],[2.818,0.009],[2.862,0.004]],12)
+  drum('verdigris',spunProfile([[2.710,0.076],[2.721,0.084],[2.752,0.048],[2.766,0.020]],3),36)
+  drum('lens brass',[[2.761,0.019],[2.788,0.022],[2.795,0.022],[2.818,0.009],[2.862,0.004]],28)
 }

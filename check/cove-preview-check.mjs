@@ -115,12 +115,35 @@ test('tidal landing seats the pier, reuses cargo maps and provides paintable sce
       ['pilot signal cream', 'sailcloth'], ['fish market terracotta','fired-clay'],
       ['fish market fired clay','fired-clay'], ['fish market madder','linen'],
       ['tarred seine','rope'], ['ochre sea star','sea-star'], ['acorn barnacle','shell'],
+      ['fish eye','glass'],
     ]) {
       const draw = mesh.draws.find(part => part.material.endsWith('/' + name))
       assert.ok(draw?.hasUV && draw.indexCount > 0, 'Missing textured mesh for ' + name)
       const material = materials.get(draw.material)
       assert.equal(material.normalMap?.name, family + '-normal.png')
       assert.equal(material.roughnessMap?.name, family + '-roughness.png')
+    }
+    for (const [name,family] of [['verdigris','patinated-copper'],['lens brass','weathered-brass'],
+      ['wrought iron','forged-iron'],['zinc flashing','rolled-zinc']]) {
+      const draw = mesh.draws.find(part => part.hasUV && part.material.endsWith('/'+name))
+      const finish = materials.get(draw?.material)
+      assert.equal(finish?.map?.name, family+'-color.png')
+      assert.equal(finish.normalMap?.name, family+'-normal.png')
+      assert.equal(finish.metallicRoughnessMap?.name, family+'-mr.png')
+    }
+    // Hull planks, fish and striped floats keep their smooth body normals.
+    for (const name of ['vermilion buoy paint','fish market mackerel','lugger lapstrake','faded teal paint']) {
+      const draw = mesh.draws.find(part => part.material.endsWith('/'+name))
+      let roundedFaces=0
+      for (let i=draw.firstIndex;i<draw.firstIndex+draw.indexCount;i+=3) {
+        const normals = Array.from(mesh.indices.subarray(i,i+3), id => {
+          const off = id*sceneVertexStride+3
+          return mesh.vertices.subarray(off,off+3)
+        })
+        for (const n of normals) assert.ok(Math.abs(Math.hypot(...n)-1)<1e-4)
+        if (normals.slice(1).some(n => n.some((v,k) => Math.abs(v-normals[0][k]) > 0.005))) roundedFaces++
+      }
+      assert.ok(roundedFaces > 100, 'Expected continuous shading across the curved body of '+name)
     }
     const sand = [...materials.entries()].find(([id]) => id.endsWith('/dry'))[1]
     assert.deepEqual([sand.normalMap.name, sand.roughnessMap.name, sand.occlusionMap.name], ['normal.png','rough.png','ao.png'])

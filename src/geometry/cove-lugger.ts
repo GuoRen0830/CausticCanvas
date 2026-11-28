@@ -1,6 +1,6 @@
-import { sceneVertexStride } from '../rendering/scene-mesh'
 import { HarborMesh, harborSailcloth } from './cove-quayside'
 import { makeLuggerCuddy } from './cove-lugger-cuddy'
+import { surfacePatch } from './cove-surface-patch'
 
 type Point = [number, number, number]
 const up: Point = [0, 1, 0]
@@ -25,7 +25,7 @@ function hull(t: number, h: number, side: number): Point {
 function buildHull(mesh: HarborMesh) {
   const rings = [0,0.20,0.39,0.52,0.64,0.75,0.79,0.855,0.92,1]
   const colors = ['dock oak',blue,teal,blue,teal,'ochre boards',gold,blue,'dock oak']
-  const stations = 36
+  const stations = 48
   // The proud lower edge of each overlapping plank casts a narrow shadow.
   // Its bevel merges into the stem and catches light around both quarters.
   function lowerEdge(t: number, h: number, side: number, lap: number): Point {
@@ -43,11 +43,24 @@ function buildHull(mesh: HarborMesh) {
       const a = rings[row-1], b = rings[row]
       const lap = row > 2 && row !== 6 && row !== 7 ? 0.021 : 0
       for (const side of [-1,1]) {
-        mesh.face(colors[row-1], [lowerEdge(t,a,side,lap),lowerEdge(end,a,side,lap),hull(end,b,side),hull(t,b,side)], [0,0,side])
+        const normal: Point = [0,0,side]
+        const board = (u:number, v:number) => lowerEdge(u,mix(a,b,v),side,lap*(1-v))
+        // Follow the grain down the length of each strake, including around
+        // the bow. The underside of its overlapping lip remains a hard face.
+        for (let half=0; half<2; half++) {
+          const p = surfacePatch(board,t,end,half/2,(half+1)/2,normal,
+            (point,_,v) => [point[0]*.92,row*.31+(b-a)*v*1.34],[0,1,0,1])
+          mesh.face(colors[row-1],p.points,normal,p.normals,p.uvs)
+        }
         if (lap) mesh.face(colors[row-1],[hull(t,a,side),hull(end,a,side),lowerEdge(end,a,side,lap),lowerEdge(t,a,side,lap)],[0,-1,0])
       }
       for (const k of [0,1]) if (i === (k ? stations-1 : 0)) {
-        mesh.face(colors[row-1], [lowerEdge(k,a,-1,lap),lowerEdge(k,a,1,lap),hull(k,b,1),hull(k,b,-1)], [2*k-1,0,0])
+        const cap = (v:number,side:number) => lowerEdge(k,mix(a,b,v),side,lap*(1-v))
+        for (let half=0; half<2; half++) {
+          const v=half/2, endV=(half+1)/2
+          const points=[cap(v,-1),cap(v,1),cap(endV,1),cap(endV,-1)]
+          mesh.face(colors[row-1],points,[2*k-1,0,0],undefined,points.map(([,y,z])=>[z*.92,row*.31+y*1.34]))
+        }
       }
     }
     mesh.face('dock oak', [hull(t,0,-1),hull(end,0,-1),hull(end,0,1),hull(t,0,1)], [0,-1,0])
@@ -58,9 +71,12 @@ function buildHull(mesh: HarborMesh) {
     for (let plank = 0; plank < 12; plank++) {
       const a = mix(-0.935,0.935,plank/12), b = mix(-0.935,0.935,(plank+1)/12)
       const caulking = a+0.008
-      mesh.face('dock oak', [deck(t,a),deck(end,a),deck(end,caulking),deck(t,caulking)], up)
-      mesh.face(plank%4 === 1 ? 'lugger deck' : 'sawn cedar',
-        [deck(t,caulking),deck(end,caulking),deck(end,b),deck(t,b)], up)
+      for (const [start,stop,mat] of [[a,caulking,'dock oak'],
+        [caulking,b,plank%4 === 1 ? 'lugger deck' : 'sawn cedar']] as const) {
+        const strip = surfacePatch((u,v) => deck(u,mix(start,stop,v)),t,end,0,1,up,
+          point => [point[0]*.92,point[2]*1.34+plank*.17],[0,1,0,1])
+        mesh.face(mat,strip.points,up,strip.normals,strip.uvs)
+      }
     }
   }
 }
@@ -73,6 +89,35 @@ function cord(mesh: HarborMesh, a: Point, b: Point, sag: number, width: number, 
     next[1] -= 4*sag*t*(1-t)
     mesh.beam(material,previous,next,width,width)
     previous = next
+  }
+}
+
+// The mast, bowsprit and yard are tapered round timber with end grain on
+// their cuts. All longitudinal grain follows the rake of the spar.
+function spar(mesh: HarborMesh, mat:string, a:Point, b:Point, base:number, tip:number) {
+  const axis = [b[0]-a[0],b[1]-a[1],b[2]-a[2]] as Point
+  const length = Math.hypot(...axis), x=axis[0]/length, y=axis[1]/length, z=axis[2]/length
+  const across:Point = Math.abs(y)>.97 ? [y,-x,0] : [-z,0,x]
+  const radius=Math.hypot(...across)
+  const [dx,dy,dz] = across.map(n=>n/radius)
+  const side:Point=[dy*z-dz*y,dz*x-dx*z,dx*y-dy*x]
+  const section = (v:number):Point => {
+    const c=Math.cos(2*Math.PI*v), s=Math.sin(2*Math.PI*v)
+    return [dx*c+side[0]*s,dy*c+side[1]*s,dz*c+side[2]*s]
+  }
+  const wall = (u:number,v:number):Point => {
+    const [rx,ry,rz]=section(v), r=mix(base,tip,u), p=between(a,b,u)
+    return [p[0]+r*rx,p[1]+r*ry,p[2]+r*rz]
+  }
+  const sides=20
+  for (let i=0; i<sides; i++) {
+    const normal=section((i+.5)/sides)
+    const patch=surfacePatch(wall,0,1,i/sides,(i+1)/sides,normal,(_,u,v)=>[u*length*.92,v])
+    mesh.face(mat,patch.points,normal,patch.normals,patch.uvs)
+  }
+  for (const u of [0,1]) {
+    const sign=2*u-1
+    mesh.face(mat,Array.from({length:sides},(_,i)=>wall(u,i/sides)),[x*sign,y*sign,z*sign])
   }
 }
 
@@ -100,11 +145,14 @@ function headsail(u: number, v: number): Point {
 }
 
 type Cut = (u: number, v: number) => Point
-type FabricVertex = { normal: Point; uv: [number,number] }
-const key = ([x,y,z]: Point) => [x,y,z].map(Math.fround).join(',')
-function stitchSail(mesh: HarborMesh, cut: Cut, columns: number, rows: number, jib: boolean,
-  fabricVertices: Map<string,FabricVertex>) {
-  function vertex(i: number, j: number, side: number): Point {
+type FabricVertex = { point: Point; normal: Point; uv: [number,number] }
+function stitchSail(mesh: HarborMesh, cut: Cut, patternWidth: number, patternHeight: number, jib: boolean) {
+  const subdivision=2, columns=patternWidth*subdivision, rows=patternHeight*subdivision
+  const panelWidth=3*subdivision, reefHeight=2*subdivision
+  function clothFace(material: string, corners: FabricVertex[], side: number) {
+    mesh.face(material,corners.map(a=>a.point),[0,0,side],corners.map(a=>a.normal),corners.map(a=>a.uv))
+  }
+  function vertex(i: number, j: number, side: number): FabricVertex {
     const u = i/columns, v = j/rows, p = cut(u,v)
     // Smooth normals include the wind-filled belly on both cloth faces.
     const h = 0.0001
@@ -115,31 +163,30 @@ function stitchSail(mesh: HarborMesh, cut: Cut, columns: number, rows: number, j
     const nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx
     const norm = Math.hypot(nx,ny,nz)*Math.sign(nz)*side
     p[2] += side*0.009
-    fabricVertices.set(key(p), {normal:[nx/norm,ny/norm,nz/norm], uv:[p[0]*1.12,p[1]*1.3]})
-    return p
+    return {point:p,normal:[nx/norm,ny/norm,nz/norm],uv:[p[0]*1.12,p[1]*1.3]}
   }
   const grid = (side: number) => Array.from({length:rows+1}, (_,j) =>
     Array.from({length:columns+1}, (_,i) => vertex(i,j,side)))
   const front = grid(1), back = grid(-1)
   // These bias-cut reinforcement patches follow a mesh diagonal exactly.
-  const reinforced = (x: number, y: number) => x+rows-y < 3 || columns-x+y < 2
+  const reinforced = (x: number, y: number) => x+rows-y < 3*subdivision || columns-x+y < 2*subdivision
   const patch = jib ? patched : sailPatch
   for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) {
-    const panel = Math.floor(i/3)
+    const panel = Math.floor(i/panelWidth)
     const mat = jib ? (panel%3 === 1 ? patched : ivory)
-      : j < 2 ? reef : [copper,red,copper,red,red,copper][panel%6]
+      : j < reefHeight ? reef : [copper,red,copper,red,red,copper][panel%6]
     for (const [side, g] of [[1,front],[-1,back]] as const) {
       const a = g[j][i], b = g[j][i+1], c = g[j+1][i+1], d = g[j+1][i]
-      mesh.face(reinforced(i+2/3,j+1/3) ? patch : mat,[a,b,c],[0,0,side])
-      mesh.face(reinforced(i+1/3,j+2/3) ? patch : mat,[a,c,d],[0,0,side])
+      clothFace(reinforced(i+2/3,j+1/3) ? patch : mat,[a,b,c],side)
+      clothFace(reinforced(i+1/3,j+2/3) ? patch : mat,[a,c,d],side)
     }
     if (j === 0 || j === rows-1) {
       const k = j === 0 ? 0 : rows
-      mesh.face(piping,[front[k][i],front[k][i+1],back[k][i+1],back[k][i]], [0,j === 0 ? -1 : 1,0])
+      mesh.face(piping,[front[k][i].point,front[k][i+1].point,back[k][i+1].point,back[k][i].point], [0,j === 0 ? -1 : 1,0])
     }
     if (i === 0 || i === columns-1) {
       const k = i === 0 ? 0 : columns
-      mesh.face(piping,[front[j][k],front[j+1][k],back[j+1][k],back[j][k]], [i === 0 ? -1 : 1,0,0])
+      mesh.face(piping,[front[j][k].point,front[j+1][k].point,back[j+1][k].point,back[j][k].point], [i === 0 ? -1 : 1,0,0])
     }
   }
   // Flat-felled seams and the reinforced reef band follow the actual surface.
@@ -153,26 +200,25 @@ function stitchSail(mesh: HarborMesh, cut: Cut, columns: number, rows: number, j
       a = b
     }
   }
-  for (let i = 0; i <= columns; i += 3) {
-    seam(i/columns,0,0,1,5,i === 0 || i === columns ? 0.016 : 0.009, jib ? piping : 'tanbark seam')
+  for (let i = 0; i <= columns; i += panelWidth) {
+    seam(i/columns,0,0,1,12,i === 0 || i === columns ? 0.016 : 0.009, jib ? piping : 'tanbark seam')
   }
   seam(0,0,1,0,columns,0.017,piping)
   if (!jib) {
     // Set the cloth marks on the same triangulated billow as the sail, so the
     // weave and shading stay continuous even where the draft changes quickly.
-    function applique(u: number, v: number, side: number): Point {
+    function applique(u: number, v: number, side: number): FabricVertex {
       const x = u*columns, y = v*rows, i = Math.floor(x), j = Math.floor(y)
       const s = x-i, t = y-j, grid = side > 0 ? front : back
       const a = grid[j][i], b = s >= t ? grid[j][i+1] : grid[j+1][i], c = grid[j+1][i+1]
       const w = [1-Math.max(s,t),Math.abs(s-t),Math.min(s,t)]
       const blend = (a: Point,b: Point,c: Point): Point =>
         [w[0]*a[0]+w[1]*b[0]+w[2]*c[0],w[0]*a[1]+w[1]*b[1]+w[2]*c[1],w[0]*a[2]+w[1]*b[2]+w[2]*c[2]]
-      const p = blend(a,b,c), uv: [number,number] = [p[0]*1.12,p[1]*1.3]
-      const n = blend(fabricVertices.get(key(a))!.normal,fabricVertices.get(key(b))!.normal,fabricVertices.get(key(c))!.normal)
+      const p = blend(a.point,b.point,c.point), uv: [number,number] = [p[0]*1.12,p[1]*1.3]
+      const n = blend(a.normal,b.normal,c.normal)
       p[2] += side*0.006
       const length = Math.hypot(...n)
-      fabricVertices.set(key(p),{normal:[n[0]/length,n[1]/length,n[2]/length],uv})
-      return p
+      return {point:p,normal:[n[0]/length,n[1]/length,n[2]/length],uv}
     }
     for (const side of [-1,1]) {
       // The loft mark is sewn separately to each face. Both sides read C7.
@@ -182,27 +228,27 @@ function stitchSail(mesh: HarborMesh, cut: Cut, columns: number, rows: number, j
         0.50+(inside ? 0.323 : 0.50)*Math.sin(a))
       for (let i = 0; i < 20; i++) {
         const a = (0.21+1.58*i/20)*Math.PI, b = (0.21+1.58*(i+1)/20)*Math.PI
-        mesh.face(patched,[rim(a,false),rim(b,false),rim(b,true),rim(a,true)],[0,0,side])
+        clothFace(patched,[rim(a,false),rim(b,false),rim(b,true),rim(a,true)],side)
       }
       const bar = (u: number) => mix(0.96,1.74,u)
       for (let i = 0; i < 8; i++) {
         const a = bar(i/8), b = bar((i+1)/8)
-        mesh.face(patched,[mark(a,0.84),mark(b,0.84),mark(b,1),mark(a,1)],[0,0,side])
+        clothFace(patched,[mark(a,0.84),mark(b,0.84),mark(b,1),mark(a,1)],side)
       }
       for (let i = 0; i < 12; i++) {
         const a = i/12, b = (i+1)/12, stem = (v: number) => mix(1.13,1.56,v)
-        mesh.face(patched,[mark(stem(a),a*0.84),mark(stem(b),b*0.84),
-          mark(stem(b)+0.18,b*0.84),mark(stem(a)+0.18,a*0.84)],[0,0,side])
+        clothFace(patched,[mark(stem(a),a*0.84),mark(stem(b),b*0.84),
+          mark(stem(b)+0.18,b*0.84),mark(stem(a)+0.18,a*0.84)],side)
       }
-      for (let i = 1; i < columns; i += 3) {
-        const x = i/columns, y = 2/rows
-        mesh.face(sailPatch,[applique(x,y-0.046,side),applique(x+0.023,y,side),
-          applique(x,y+0.048,side),applique(x-0.023,y,side)],[0,0,side])
+      for (let i = subdivision; i < columns; i += panelWidth) {
+        const x = i/columns, y = reefHeight/rows
+        clothFace(sailPatch,[applique(x,y-0.046,side),applique(x+0.023,y,side),
+          applique(x,y+0.048,side),applique(x-0.023,y,side)],side)
       }
     }
-    seam(0,2/rows,1,0,columns,0.015,'tanbark seam')
-    for (let i = 1; i < columns; i += 3) {
-      const a = cut(i/columns,2/rows)
+    seam(0,reefHeight/rows,1,0,columns,0.015,'tanbark seam')
+    for (let i = subdivision; i < columns; i += panelWidth) {
+      const a = cut(i/columns,reefHeight/rows)
       a[2] += 0.018
       cord(mesh,a,[a[0]-0.038,a[1]-0.085,a[2]+0.035],0,0.012,piping)
     }
@@ -366,14 +412,13 @@ export function makeCoveLugger() {
   makeLuggerCuddy(mesh)
   ++mesh.object
   const mastFoot: Point = [0.47,0.45,0], mastHead: Point = [0.27,2.91,-0.22]
-  mesh.beam('dock oak',mastFoot,mastHead,0.087,0.086)
+  spar(mesh,'dock oak',mastFoot,mastHead,.052,.031)
   const partners = between(mastFoot,mastHead,0.15)
-  mesh.beam('wrought iron',between(mastFoot,mastHead,0.132),partners,0.097,0.097)
-  mesh.beam('sawn cedar',[1.97,0.54,0],[2.87,0.77,0],0.066,0.071)
-  mesh.beam('sawn cedar',[-1.60,2.837,-0.342],[0.92,2.127,-0.19],0.057,0.053)
-  const fabricVertices = new Map<string,FabricVertex>()
-  stitchSail(mesh,mainsail,18,10,false,fabricVertices)
-  stitchSail(mesh,headsail,9,8,true,fabricVertices)
+  spar(mesh,'wrought iron',between(mastFoot,mastHead,0.132),partners,.055,.055)
+  spar(mesh,'sawn cedar',[1.97,0.54,0],[2.87,0.77,0],.042,.024)
+  spar(mesh,'sawn cedar',[-1.60,2.837,-0.342],[0.92,2.127,-0.19],.034,.022)
+  stitchSail(mesh,mainsail,18,10,false)
+  stitchSail(mesh,headsail,9,8,true)
   ++mesh.object
   // Standing rigging is tarred. Running sheets and halyards retain pale hemp.
   for (const side of [-1,1]) {
@@ -413,17 +458,5 @@ export function makeCoveLugger() {
   const cloth = new Map<string,Point>([[red,[0.83,0.32,0.151]],[copper,[0.91,0.392,0.18]],[sailPatch,[0.73,0.337,0.182]],
     [reef,[0.66,0.215,0.121]],[ivory,[0.92,0.82,0.62]],[patched,[0.86,0.745,0.54]]])
   for (const [name,color] of cloth) result.materials.set(name,{color,map:harborSailcloth,roughness:name === patched ? 0.72 : 0.93})
-  // HarborMesh batches by material. Only the sewn panels use continuous fabric
-  // coordinates and smooth shading; the deck, booms and bolt ropes stay faceted.
-  const { vertices, indices, uvs, draws } = result.mesh
-  for (const draw of draws!) {
-    if (!cloth.has(draw.material!)) continue
-    for (let i = draw.firstIndex; i < draw.firstIndex+draw.indexCount; i++) {
-      const index = indices[i], start = index*sceneVertexStride
-      const fabric = fabricVertices.get(key([vertices[start],vertices[start+1],vertices[start+2]]))!
-      vertices.set(fabric.normal,start+3)
-      uvs!.set(fabric.uv,index*2)
-    }
-  }
   return result
 }

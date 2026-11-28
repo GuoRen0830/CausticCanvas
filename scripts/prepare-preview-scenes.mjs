@@ -27,6 +27,13 @@ function imageFormat(bytes) {
   throw new Error('A material image could not be identified as a PNG, JPEG, WebP or AVIF.')
 }
 
+// Nine significant digits round-trip a Float32 mesh component. The default
+// JS number format also spells out the extra digits of its double conversion.
+function objComponents(stream, start, count) {
+  return Array.from(stream.subarray(start, start + count), value =>
+    Number.isInteger(value) ? value : Number(value.toPrecision(9))).join(' ')
+}
+
 function* objLines(mesh, materials, drawNames, id, stride) {
   yield `mtllib ${id}.mtl`
   const count = mesh.vertices.length / stride
@@ -37,14 +44,14 @@ function* objLines(mesh, materials, drawNames, id, stride) {
   }
   for (let i = 0; i < count; i++) {
     const v = i * stride
-    const color = colored.has(i) ? ' ' + mesh.vertices.subarray(v + 6, v + 9).join(' ') : ''
-    yield `v ${mesh.vertices[v]} ${mesh.vertices[v + 1]} ${mesh.vertices[v + 2]}${color}`
+    const color = colored.has(i) ? ' ' + objComponents(mesh.vertices, v + 6, 3) : ''
+    yield 'v ' + objComponents(mesh.vertices, v, 3) + color
     // OBJ tooling can ignore optional streams while retaining the UV0 model.
-    if (mesh.uvs1) yield '# caustic-uv1 ' + mesh.uvs1.subarray(i * 2, i * 2 + 2).join(' ')
-    if (mesh.tangents) yield '# caustic-tangent ' + mesh.tangents.subarray(i * 4, i * 4 + 4).join(' ')
-    yield `vn ${mesh.vertices[v + 3]} ${mesh.vertices[v + 4]} ${mesh.vertices[v + 5]}`
+    if (mesh.uvs1) yield '# caustic-uv1 ' + objComponents(mesh.uvs1, i * 2, 2)
+    if (mesh.tangents) yield '# caustic-tangent ' + objComponents(mesh.tangents, i * 4, 4)
+    yield 'vn ' + objComponents(mesh.vertices, v + 3, 3)
     // SceneMesh UVs are already in OBJ space. The renderer applies the V flip.
-    if (mesh.uvs) yield `vt ${mesh.uvs[2 * i]} ${mesh.uvs[2 * i + 1]}`
+    if (mesh.uvs) yield 'vt ' + objComponents(mesh.uvs, 2 * i, 2)
   }
   let lastObject = -1
   const draws = mesh.draws ?? [{ firstIndex: 0, indexCount: mesh.indices.length }]

@@ -46,8 +46,11 @@ const groups = {
   timber: ['dock oak', 'sawn cedar', 'ochre boards', 'harbor blue', 'salt-bleached slats',
     'lugger deck', 'lugger petrol', 'lugger lapstrake', 'lugger ivory stripe', 'varnished trim', 'ash oars',
     'deep teal paint', 'faded teal paint', 'plank edges', 'cream band', 'interior oak', 'interior cedar', 'steamed willow'],
-  fittings: ['wrought iron', 'aged zinc', 'weathered zinc', 'zinc flashing', 'verdigris', 'lens brass'],
-  glass: ['lamp glass', 'lantern amber'],
+  'forged-iron': ['wrought iron'],
+  'rolled-zinc': ['aged zinc', 'weathered zinc', 'zinc flashing'],
+  'patinated-copper': ['verdigris'],
+  'weathered-brass': ['lens brass'],
+  glass: ['lamp glass', 'lantern amber', 'fish eye'],
   rope: ['hemp rope', 'sail bolt rope', 'tanbark seam', 'tarred shroud', 'tarred seine'],
   sailcloth: ['tanbark linen', 'sun-faded tanbark', 'reefed oxblood linen', 'lug sail corner doubler', 'flax jib', 'waxed flax',
     'pilot signal indigo', 'pilot signal cream'],
@@ -64,7 +67,27 @@ type Family = keyof typeof groups | 'pier-planks' | 'pier-poles' | 'reef' | 'che
 const finishes = new Map<string, Family>()
 for (const [family, names] of Object.entries(groups)) for (const name of names) finishes.set(name, family as Family)
 
+// Each metal tile carries absolute, linear reflectance and roughness. Keep the
+// original relative tints and polish of individual props (for example, bright
+// zinc flashing versus the duller zinc roof) when binding the common tile.
+const metalReferences = {
+  'forged-iron': { color: [0.19,0.20,0.19], roughness: 0.41 },
+  'rolled-zinc': { color: [0.41,0.47,0.46], roughness: 0.63 },
+  'patinated-copper': { color: [0.23,0.42,0.38], roughness: 0.61 },
+  'weathered-brass': { color: [0.84,0.61,0.29], roughness: 0.35 },
+} as const
+
+function metalReference(family: Family) {
+  return Object.hasOwn(metalReferences, family) ? metalReferences[family as keyof typeof metalReferences] : undefined
+}
+
 async function addDetail(material: SceneMaterial, family: Family, files: Files) {
+  const metal = metalReference(family)
+  if (metal && !material.map) {
+    material.map = await files.get('detail/' + family + '-color.png')
+    const [r,g,b] = material.color
+    material.color = [Math.min(1,r/metal.color[0]), Math.min(1,g/metal.color[1]), Math.min(1,b/metal.color[2])]
+  }
   if (!material.normalMap) {
     const scanBake = family === 'reef' || family === 'chest'
     const path = scanBake ? family + '-scan-normal.png' : family === 'water' ? 'tide-normal.png' : 'detail/' + family + '-normal.png'
@@ -73,11 +96,14 @@ async function addDetail(material: SceneMaterial, family: Family, files: Files) 
     material.normalScale = family === 'timber' && (material.roughness ?? 1) < 0.6 ? 0.5 : 1
     material.normalClamp = material.clamp
   }
-  if (!material.metallicRoughnessMap && !material.roughnessMap) {
-    if (family === 'chest' || family === 'fittings') {
+  if (!material.metallicRoughnessMap && !material.roughnessMap && !(metal && material.metallicMap)) {
+    if (family === 'chest' || metal) {
       material.metallicRoughnessMap = await files.get('detail/' + family + '-mr.png')
-      // The chest atlas distinguishes its wood from the iron straps in one draw.
-      // Harbor hardware uses its existing finish factors times the patina map.
+      // Metalness now varies from substrate to oxide at the same UV as color.
+      if (metal) {
+        material.roughness = Math.min(1,(material.roughness ?? metal.roughness)/metal.roughness)
+        material.metallic = 1
+      }
       if (family === 'chest') { material.roughness = 1; material.metallic = 1 }
     } else {
       const path = family === 'stone' ? 'quay-stone-roughness.png' : 'detail/' + family + '-roughness.png'

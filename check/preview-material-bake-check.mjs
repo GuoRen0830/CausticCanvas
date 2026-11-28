@@ -33,12 +33,15 @@ test('OBJ baking round-trips PBR factors, color and linear maps, including draws
       .map(([material, hasUV], i) => ({ firstIndex: 3 * i, indexCount: 3, material, hasUV }))
     draws[1].uvMask = draws[3].uvMask = 3
     const mesh = {
-      vertices: new Float32Array([[0, 0, 0], [0, 0, 1], [1, 0, 0]].flatMap(p => [...p, 0, 1, 0, 1, 0.5, 0.25, 0, 2])),
+      vertices: new Float32Array([[Math.PI / 8, 0, -1e-8], [0, 0, 1], [1, 0, 0]].flatMap(p => [...p, 0, 1, 0, 1, 0.5, 0.25, 0, 2])),
       uvs1: new Float32Array([0.75, 0.25, 0, 0.5, 0.25, 1]),
       tangents: new Float32Array([[1,0,0,-1], [1,0,0,1], [1,0,0,-1]].flat()),
       uvs: new Float32Array([0, 0, 0, 1, 1, 0]), indices: new Uint32Array(draws.flatMap(() => [0, 1, 2])), draws,
     }
     await writeScenePreview({ mesh, materials }, directory, 'sample', 11)
+    const sourceVertex = (await readFile(join(directory, 'sample.obj'), 'utf8')).split('\n').find(line => line.startsWith('v '))
+    const bakedPosition = sourceVertex.split(' ').slice(1, 4).map(value => Math.fround(Number(value)))
+    assert.deepEqual(bakedPosition, [...mesh.vertices.subarray(0, 3)])
     const textures = (await readdir(join(directory, 'textures'))).sort()
     assert.deepEqual(textures, ['base-color-0.png', 'metallic-roughness-0.png', 'normal-0.png'])
     const files = await Promise.all(['sample.obj', 'sample.mtl', ...textures.map(p => 'textures/' + p)].map(async path => {

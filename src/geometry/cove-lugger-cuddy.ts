@@ -33,16 +33,21 @@ function cabinSide(mesh: HarborMesh, side: number) {
       const c = Math.cos(angle), s = Math.sin(angle), r = 1/Math.max(Math.abs(c),Math.abs(s))
       return surface(x+half*c*r,cy+(y1-y0)*0.5*s*r)
     }
-    const sides = 24, glassFace: Point[] = []
+    const sides = 32, glassFace: Point[] = []
+    const profile = [[.117,0],[.116,.014],[.110,.022],[.092,.022],[.085,.015],[.085,-.012]]
     for (let i = 0; i < sides; i++) {
       const a = 2*Math.PI*i/sides, b = 2*Math.PI*(i+1)/sides
       mesh.face(cream,[boundary(a),boundary(b),point(b,.117,0),point(a,.117,0)],normal)
-      const profile = [[.117,0],[.116,.014],[.110,.022],[.092,.022],[.085,.015],[.085,-.012]]
       for (let j=1; j<profile.length; j++) {
         const [r,d] = profile[j-1], [s,e] = profile[j]
-        const m = (a+b)/2, radial = Math.sign(e-d)
+        const rimNormal = (angle:number):Point => {
+          const nx=(e-d)*Math.cos(angle), ny=(e-d)*Math.sin(angle)+.066*(r-s), nz=side*(r-s)
+          const length=Math.hypot(nx,ny,nz)
+          return [nx/length,ny/length,nz/length]
+        }
         mesh.face(brass,[point(a,r,d),point(b,r,d),point(b,s,e),point(a,s,e)],
-          [radial*Math.cos(m),radial*Math.sin(m),side*Math.sign(r-s)])
+          rimNormal((a+b)/2),[rimNormal(a),rimNormal(b),rimNormal(b),rimNormal(a)],
+          [[i/sides,(j-1)*.036],[(i+1)/sides,(j-1)*.036],[(i+1)/sides,j*.036],[i/sides,j*.036]])
       }
       glassFace.push(point(a,.085,-.013))
     }
@@ -57,15 +62,24 @@ function roofPoint(x: number,z: number,offset = 0): Point {
 
 function curvedRoof(mesh: HarborMesh) {
   const skylightAft = -1.32, skylightFore = -0.88, skylightHalf = .145
-  const span = [-halfRoof,-.31,-.22,-skylightHalf,0,skylightHalf,.22,.31,halfRoof]
+  const roofEdges = [-halfRoof,-.31,-.22,-skylightHalf,0,skylightHalf,.22,.31,halfRoof]
+  const span = roofEdges.flatMap((z,j) => j ? [(z+roofEdges[j-1])/2,z] : [z])
   const stations = [roofAft,skylightAft,skylightFore,roofFore]
   for (let j=0; j<span.length-1; j++) {
     const a = span[j], b = span[j+1]
     for (let i=0; i<stations.length-1; i++) {
       if (i===1 && a >= -skylightHalf && b <= skylightHalf) continue
       const x = stations[i], y = stations[i+1], p = roofPoint
-      mesh.face('verdigris',[p(x,a),p(y,a),p(y,b),p(x,b)],up)
-      mesh.face('sawn cedar',[p(x,a,-.025),p(y,a,-.025),p(y,b,-.025),p(x,b,-.025)],[0,-1,0])
+      for (const side of [1,-1]) {
+        const offset = side===1 ? 0 : -.025
+        const points = [p(x,a,offset),p(y,a,offset),p(y,b,offset),p(x,b,offset)]
+        const normals = [a,a,b,b].map((z):Point => {
+          const slope = .128*z/(halfRoof*halfRoof), scale=side/Math.hypot(1,slope)
+          return [0,scale,scale*slope]
+        })
+        mesh.face(side===1 ? 'verdigris' : 'sawn cedar',points,[0,side,0],normals,
+          points.map(([x,,z])=>[x*.92,z*1.34]))
+      }
     }
     for (const x of [roofAft,roofFore]) {
       mesh.face('sawn cedar',[roofPoint(x,a),roofPoint(x,b),roofPoint(x,b,-.025),roofPoint(x,a,-.025)],
