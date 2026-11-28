@@ -29,6 +29,7 @@ export async function checkBeamVolume(device: GPUDevice, fixture: ForwardResult,
   const offsets = storage(columns * rows * 8)
   const totals = device.createBuffer({ size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
   const readback = device.createBuffer({ size: totals.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const probeGain = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const split = device.createTexture({ size: [32, 1], format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   const volume = createBeamVolume(device)
@@ -40,6 +41,7 @@ export async function checkBeamVolume(device: GPUDevice, fixture: ForwardResult,
     const module = device.createShaderModule({ code: `
       @group(0) @binding(0) var field: texture_3d<f32>;
       @group(0) @binding(1) var<storage, read_write> sums: array<atomic<u32>, 12>;
+      @group(0) @binding(2) var<uniform> gain: f32;
       @compute @workgroup_size(64) fn measure(@builtin(local_invocation_index) lane: u32) {
         let size = textureDimensions(field);
         var partial = array<vec3f, 4>();
@@ -48,7 +50,7 @@ export async function checkBeamVolume(device: GPUDevice, fixture: ForwardResult,
           let side = select(0u, 1u, xy.x >= size.x / 2u);
           for (var k = 0u; k < 2u; k++) {
             let z = (2u * k + 1u) * size.z / 4u;
-            let value = textureLoad(field, vec3i(vec3u(xy, z)), 0).rgb;
+            let value = gain * textureLoad(field, vec3i(vec3u(xy, z)), 0).rgb;
             partial[k * 2u + side] += value;
           }
         }
@@ -61,10 +63,12 @@ export async function checkBeamVolume(device: GPUDevice, fixture: ForwardResult,
     const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'measure' } })
     const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
       { binding: 0, resource: volume.textureView }, { binding: 1, resource: { buffer: totals } },
+      { binding: 2, resource: { buffer: probeGain } },
     ] })
-    async function measure(filter?: GPUTextureView) {
+    async function measure(filter?: GPUTextureView, incidentIrradiance = 1, gain = 1) {
       const encoder = device.createCommandEncoder()
-      volume.update(encoder, result, offsets, fixture.receiver.z, false, filter)
+      device.queue.writeBuffer(probeGain, 0, Float32Array.of(gain))
+      volume.update(encoder, result, offsets, fixture.receiver.z, false, filter, undefined, incidentIrradiance)
       encoder.clearBuffer(totals)
       const pass = encoder.beginComputePass()
       pass.setPipeline(pipeline)
@@ -88,6 +92,21 @@ export async function checkBeamVolume(device: GPUDevice, fixture: ForwardResult,
     if (farLeft > nearLeft * 0.04 || Math.abs(farRight - nearRight) > nearRight * 0.04) {
       throw new Error(`Incorrect beam termination: near ${nearLeft}/${nearRight}, far ${farLeft}/${farRight}.`)
     }
+    // Resolve a dim lamp with many subpixel contributions, then force the
+    // fixed-point high word to wrap repeatedly under the same exposure unit.
+    const dim = 2 ** -15
+    for (let i = 3; i < rays.length; i += 4) rays[i] = dim * fluxPerFace
+    device.queue.writeBuffer(rayBuffer, 0, rays)
+    const faint = await measure(undefined, dim, 1 / dim)
+    if (Math.abs(faint[1] - nearRight) > 0.015 * nearRight) throw Error('Dim beam energy was lost during accumulation.')
+    for (let i = 3; i < rays.length; i += 4) rays[i] = 1e10 * fluxPerFace
+    device.queue.writeBuffer(rayBuffer, 0, rays)
+    const saturated = await measure(undefined, dim, 1 / 65504)
+    if (saturated[1] < 0.90 * expected || saturated[1] > 1.08 * expected) {
+      throw Error(`Concentrated fluence failed to saturate: ${saturated[1]} (expected ${expected}).`)
+    }
+    for (let i = 3; i < rays.length; i += 4) rays[i] = fluxPerFace
+    device.queue.writeBuffer(rayBuffer, 0, rays)
     const splitColors = new Uint8Array(32 * 4)
     for (let i = 0; i < 32; i++) splitColors.set(i < 16 ? [255, 0, 0, 255] : [0, 0, 255, 255], 4 * i)
     device.queue.writeTexture({ texture: split }, splitColors, { bytesPerRow: 128 }, [32, 1])
@@ -135,7 +154,7 @@ export async function checkBeamVolume(device: GPUDevice, fixture: ForwardResult,
   } finally {
     split.destroy()
     volume.destroy()
-    for (const buffer of [rayBuffer, hitBuffer, offsets, totals, readback]) buffer.destroy()
+    for (const buffer of [rayBuffer, hitBuffer, offsets, totals, readback, probeGain]) buffer.destroy()
   }
 }
 

@@ -12,6 +12,8 @@ export interface OrbitCameraOptions {
 
 const standardElevation = Math.PI / 4
 
+export interface OrbitPose { azimuth: number; elevation: number; zoomFactor: number }
+
 export function createOrbitCamera(
   canvas: HTMLCanvasElement,
   initial: OrbitCameraOptions,
@@ -24,7 +26,7 @@ export function createOrbitCamera(
   let azimuth = initial.azimuth ?? standardAzimuth
   let elevation = initial.elevation ?? standardElevation
   let zoomFactor = 1
-  const poses = new WeakMap<OrbitCameraOptions, { azimuth: number; elevation: number; zoomFactor: number }>()
+  const poses = new WeakMap<OrbitCameraOptions, OrbitPose>()
   let activePointer: number | null = null
   let previousX = 0
   let previousY = 0
@@ -136,6 +138,14 @@ export function createOrbitCamera(
   window.addEventListener('blur', releasePointer, options)
 
   return {
+    currentPose(): OrbitPose { return { azimuth, elevation, zoomFactor } },
+    restorePose(pose: OrbitPose) {
+      releasePointer()
+      azimuth = pose.azimuth
+      elevation = pose.elevation
+      zoomFactor = pose.zoomFactor
+      onChange()
+    },
     frame(next: OrbitCameraOptions) {
       if (framing === next) return
       releasePointer()

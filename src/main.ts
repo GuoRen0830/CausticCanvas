@@ -2,13 +2,13 @@ import './style.css'
 import { mat4 } from 'wgpu-matrix'
 import { config, incidentColumnHeight } from './config'
 import { initializeGPU } from './gpu/context'
-import { createDrawingPad } from './ui/drawing-pad'
+import { createDrawingPad, type DrawingSnapshot } from './ui/drawing-pad'
 import { createImageExport } from './ui/image-export'
 import { bundledScenes, defaultScene, readBundledScene, type BundledScene } from './geometry/bundled-scenes'
 import { readObjAsset } from './geometry/obj-materials'
 import type { CoveSourceState } from './geometry/cove-source-textures'
 import { placeObjOnReceiver } from './geometry/place-obj'
-import { createOrbitCamera, type OrbitCameraOptions } from './rendering/orbit-camera'
+import { createOrbitCamera, type OrbitCameraOptions, type OrbitPose } from './rendering/orbit-camera'
 import { roomViewport } from './rendering/room-viewport'
 import { buildSceneGeometry, type SceneMapSlot, type SceneMaterial } from './rendering/scene-mesh'
 import type { BeamView } from './rendering/beam-renderer'
@@ -28,8 +28,29 @@ async function readImportedModel(model: File, files: File[], signal: AbortSignal
   return readGltfAsset(model, files, signal)
 }
 
-const lifetime = new AbortController()
-if (import.meta.hot) import.meta.hot.dispose(() => lifetime.abort())
+const pageLifetime = new AbortController()
+if (import.meta.hot) import.meta.hot.dispose(() => pageLifetime.abort())
+
+interface SessionRecovery {
+  source: BundledScene | File
+  files: File[]
+  drawing?: DrawingSnapshot
+  view: BeamView
+  pose?: OrbitPose
+  recolor?: boolean
+}
+
+function offerRecovery(message: string, details: unknown, recovery: SessionRecovery) {
+  console.error(details)
+  const status = element('status', 'p')
+  status.textContent = message
+  status.title = details instanceof Error ? details.message : String(details)
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.textContent = 'Restore session'
+  status.append(' ', button)
+  button.addEventListener('click', () => start(recovery), { once: true, signal: pageLifetime.signal })
+}
 
 const materialDebug: Partial<Record<BeamView, { slots?: SceneMapSlot[]; legend?: string }>> = {
   albedo: { slots: ['map'] },
@@ -44,7 +65,7 @@ const materialDebug: Partial<Record<BeamView, { slots?: SceneMapSlot[]; legend?:
 }
 const usesRoomFraming = (mode: BeamView) => mode === 'lit' || mode in materialDebug
 
-async function main() {
+async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   const canvas = element('gpu-canvas', 'canvas'), causticCanvas = element('caustic-canvas', 'canvas')
   const targetCanvas = element('target-canvas', 'canvas'), clearButton = element('clear-target', 'button')
   const status = element('status', 'p'), causticStatus = element('caustic-status', 'p')
@@ -66,7 +87,9 @@ async function main() {
   const lightPaths = element('light-paths', 'input')
   const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('#view-switch button[data-view]'))
   let currentView: BeamView = 'lit'
-  for (const [id, preset] of Object.entries(bundledScenes)) sceneSelect.add(new Option(preset.name, id))
+  if (sceneSelect.options.length === 1) {
+    for (const [id, preset] of Object.entries(bundledScenes)) sceneSelect.add(new Option(preset.name, id))
+  }
   const query = new URLSearchParams(location.search)
   const requestedScene = query.get('scene')
   const requestedView = query.get('view')
@@ -76,6 +99,11 @@ async function main() {
     ? requestedScene as BundledScene : defaultScene
   sceneSelect.value = initialScene
   const events = { signal: lifetime.signal }
+
+  if (recovery) {
+    status.title = ''
+    status.textContent = 'Restoring session…'
+  }
 
   importButton.disabled = folderButton.disabled = true
   const { device, context, format } = await initializeGPU(canvas, config.lens)
@@ -87,6 +115,7 @@ async function main() {
   let hasTarget = false, optimizationDone = false, switching = false
   let runStarted = 0, runTimer: number | undefined
   let activeLabel = '', activePreset: BundledScene | undefined
+  let activeFiles: Pick<SessionRecovery, 'source' | 'files'> | undefined
   let originalMaps: { source: CoveSourceState; materials: Map<string, SceneMaterial>; missing: number; upgrades: number } | undefined
   let restoreRequest: AbortController | undefined
   let materialUpload: Promise<void> | undefined
@@ -104,9 +133,10 @@ async function main() {
   }
 
   function updateRestoreButton() {
+    if (events.signal.aborted) return
     const pending = originalMaps ? originalMaps.missing + originalMaps.upgrades : 0
     restoreButton.hidden = !pending
-    restoreButton.disabled = switching || !!restoreRequest || events.signal.aborted
+    restoreButton.disabled = switching || !!restoreRequest
     restoreButton.textContent = restoreRequest ? 'Loading original maps…' : `Load original maps (${pending})`
   }
 
@@ -157,6 +187,9 @@ async function main() {
 
   lifetime.signal.addEventListener('abort', () => {
     restoreRequest?.abort()
+    restoreButton.disabled = true
+    if (runTimer !== undefined) window.clearInterval(runTimer)
+    panel.classList.remove('is-working')
     importButton.disabled = folderButton.disabled = true
     sceneSelect.disabled = roomOptions.disabled = true
     frameLoop?.destroy()
@@ -166,15 +199,18 @@ async function main() {
     device.destroy()
   }, { once: true })
 
-  function fail(error: unknown) {
+  function fail(error: unknown, message = 'Rendering stopped.') {
     if (events.signal.aborted) return
-    console.error(error)
-    status.textContent = error instanceof Error ? error.message : String(error)
-    causticStatus.textContent = 'Computation stopped.'
+    const snapshot: SessionRecovery = activeFiles && pad ? {
+      ...activeFiles, drawing: pad.snapshot(), pose: camera?.currentPose(), view: currentView,
+      recolor: recolor.getAttribute('aria-pressed') === 'true',
+    } : recovery ?? { source: initialScene, files: [], view: initialView }
     lifetime.abort()
+    causticStatus.textContent = 'Computation stopped.'
+    offerRecovery(message + (snapshot.drawing ? ' Your drawing is held in this tab.' : ''), error, snapshot)
   }
   device.addEventListener('uncapturederror', event => fail(new Error(`GPU error: ${event.error.message}`)), events)
-  void device.lost.then(info => fail(new Error(`GPU device lost. Reload the page. ${info.message}`)))
+  void device.lost.then(info => fail(new Error(`GPU device lost. ${info.message}`), 'The GPU stopped responding.'))
 
   const previewContext = causticCanvas.getContext('webgpu')
   if (!previewContext) throw new Error('Failed to create caustic canvas context.')
@@ -358,7 +394,21 @@ async function main() {
     return commands
   }
 
-  async function loadScene(source: BundledScene | File, files: File[] = [], view: BeamView = 'lit') {
+  const trainingWork = {
+    step() {
+      const encoder = device.createCommandEncoder({ label: 'Interactive training step' })
+      if (active!.train(encoder, 1)) { optimizationDone = true; updateRunState() }
+      return encoder.finish()
+    },
+    prepareDisplay() {
+      const encoder = device.createCommandEncoder({ label: 'Prepare trained lens for display' })
+      active!.prepareDisplay(encoder)
+      return encoder.finish()
+    },
+  }
+
+  async function loadScene(source: BundledScene | File, files: File[] = [], view: BeamView = 'lit',
+    saved?: SessionRecovery) {
     if (switching || events.signal.aborted) return
     restoreRequest?.abort()
     restoreRequest = undefined
@@ -442,13 +492,18 @@ async function main() {
           updateRunState()
         }
         frameLoop?.requestFrame()
-      }, designView, canUndo => { undoButton.disabled = !canUndo })
+      }, designView, canUndo => { undoButton.disabled = !canUndo }, saved?.drawing)
       newPad.setBrush(Number(brushSize.value))
       newPad.setColor(brushColor.value)
+      if (saved?.recolor && hasTarget) {
+        recolor.setAttribute('aria-pressed', 'true')
+        newPad.setRecolor(true)
+      }
       pad?.destroy()
       active?.destroy()
       pad = newPad
       active = next
+      activeFiles = { source, files }
       originalMaps = asset.sourceTextures ? {
         source: asset.sourceTextures, materials: asset.materials,
         missing: asset.sourceTextures.missing, upgrades: asset.sourceTextures.upgrades,
@@ -481,12 +536,14 @@ async function main() {
       sceneSelect.title = activePreset ? credit.textContent : ''
       if (view !== 'lit') beamSelect.value = view
       changeView(view)
+      if (saved?.pose) camera!.restorePose(saved.pose)
       activeLabel = name
       sceneStatus.textContent = [...warnings].join(' ')
       status.textContent = ''
       loaded = true
     } catch (error) {
       if (events.signal.aborted) return
+      if (saved) throw error // Keep the original drawing available for another restore attempt.
       const reason = error instanceof Error ? error.message : String(error)
       sceneStatus.textContent = `Could not load ${name}. ${reason} ` +
         (active ? `Current scene: ${activeLabel}.` : 'Select a scene or open a model.')
@@ -500,7 +557,9 @@ async function main() {
       if (!events.signal.aborted) importButton.disabled = folderButton.disabled = sceneSelect.disabled = false
       if (!events.signal.aborted && active) {
         roomOptions.disabled = false
-        frameLoop ??= createFrameLoop(device, encodeFrame, { maxStepsPerFrame: config.maxStepsPerFrame, onError: fail })
+        frameLoop ??= createFrameLoop(device, encodeFrame, {
+          maxStepsPerFrame: config.maxStepsPerFrame, training: trainingWork, onError: fail,
+        })
         updateRunState()
         frameLoop.requestFrame()
         if (loaded && originalMaps) void restoreOriginalMaps()
@@ -524,13 +583,25 @@ async function main() {
     }, events)
   }
   sceneSelect.addEventListener('change', () => { void loadScene(sceneSelect.value as BundledScene) }, events)
-  await loadScene(initialScene, [], initialView)
+  if (recovery) {
+    await loadScene(recovery.source, recovery.files, recovery.view, recovery)
+    recovery = undefined
+  } else await loadScene(initialScene, [], initialView)
 }
 
-main().catch((error: unknown) => {
-  console.error(error)
-  if (lifetime.signal.aborted) return
-  lifetime.abort()
-  const status = document.querySelector('#status')
-  if (status) status.textContent = error instanceof Error ? error.message : String(error)
-})
+function start(recovery?: SessionRecovery) {
+  const lifetime = new AbortController()
+  pageLifetime.signal.addEventListener('abort', () => lifetime.abort(), { signal: lifetime.signal, once: true })
+  void main(lifetime, recovery).catch((error: unknown) => {
+    if (lifetime.signal.aborted) return
+    lifetime.abort()
+    if (recovery) offerRecovery('Could not restore the renderer. Your session is still held in this tab.', error, recovery)
+    else {
+      console.error(error)
+      const status = document.querySelector('#status')
+      if (status) status.textContent = error instanceof Error ? error.message : String(error)
+    }
+  })
+}
+
+start()

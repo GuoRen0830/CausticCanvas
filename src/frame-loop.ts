@@ -1,12 +1,16 @@
 interface FrameLoopOptions {
   maxStepsPerFrame: number
   onError(error: unknown): void
+  training?: {
+    step(): GPUCommandBuffer
+    prepareDisplay(): GPUCommandBuffer
+  }
 }
 
 export function createFrameLoop(
   device: GPUDevice,
   encodeFrame: (steps: number) => GPUCommandBuffer,
-  { maxStepsPerFrame, onError }: FrameLoopOptions,
+  { maxStepsPerFrame, onError, training }: FrameLoopOptions,
 ) {
   if (!Number.isSafeInteger(maxStepsPerFrame) || maxStepsPerFrame < 1) {
     throw new Error('Frame step limit must be a positive safe integer.')
@@ -18,9 +22,11 @@ export function createFrameLoop(
   let running = false
   let paused = false
   let disposed = false
+  let stage: 'idle' | 'training' | 'prepare' | 'display' = 'idle'
+  let remainingSteps = 0
 
   function schedule() {
-    if (disposed || paused || gpuBusy || frameId !== null || (!dirty && !running)) return
+    if (disposed || paused || gpuBusy || frameId !== null || (!dirty && !running && stage === 'idle')) return
     frameId = requestAnimationFrame(tick)
   }
 
@@ -40,14 +46,30 @@ export function createFrameLoop(
 
   function tick() {
     frameId = null
-    if (disposed || paused || (!dirty && !running)) return
+    if (disposed || paused || (!dirty && !running && stage === 'idle')) return
 
+    // After a brush or camera edit, present the latest completed step before
+    // doing another one. A pause (e.g. Export) keeps the presentation pending.
+    if (stage === 'training' && (!running || dirty)) stage = 'prepare'
     dirty = false
     gpuBusy = true
 
     try {
-      // A camera-only redraw uses zero optimization steps.
-      const commands = encodeFrame(running ? maxStepsPerFrame : 0)
+      let commands: GPUCommandBuffer
+      if (training && running && stage === 'idle') {
+        remainingSteps = maxStepsPerFrame
+        stage = 'training'
+      }
+      if (training && stage === 'training') {
+        commands = training.step()
+        if (--remainingSteps === 0 || !running) stage = 'prepare'
+      } else if (training && stage === 'prepare') {
+        commands = training.prepareDisplay()
+        stage = 'display'
+      } else {
+        stage = 'idle'
+        commands = encodeFrame(running && !training ? maxStepsPerFrame : 0)
+      }
       device.queue.submit([commands])
 
       // Bound queued GPU work without blocking input events or reading results back.

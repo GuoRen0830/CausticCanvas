@@ -4,7 +4,51 @@ import { vec4 } from 'wgpu-matrix'
 import { createFrameLoop } from '../src/frame-loop.ts'
 import { createOrbitCamera } from '../src/rendering/orbit-camera.ts'
 import { roomViewport } from '../src/rendering/room-viewport.ts'
+import { createSimulation } from '../src/simulation.ts'
 import { getExportSize } from '../src/ui/image-export.ts'
+
+test('preview reuses the training beams and export evaluates the current lens without taking a step', () => {
+  const heights = { value: 0 }
+  let steps = 0, extraEvaluations = 0
+  const simulation = createSimulation({ lens: { heightBuffer: heights }, optics: {}, receiver: {} }, {
+    encode(_encoder, { lens }) {
+      extraEvaluations++
+      return { sampledHeight: lens.heightBuffer.value }
+    },
+  }, {
+    encodeStep(_encoder, { lens }) {
+      const preview = { sampledHeight: lens.heightBuffer.value }
+      lens.heightBuffer.value++
+      steps++
+      return { preview, lens, done: false }
+    },
+  })
+  const original = simulation.encode({}, 3)
+  assert.equal(original.result.sampledHeight, 2)
+  assert.deepEqual([heights.value, steps, extraEvaluations], [3, 3, 0])
+
+  const frozen = simulation.encode({})
+  assert.equal(frozen.result.sampledHeight, heights.value)
+  assert.deepEqual([heights.value, steps, extraEvaluations], [3, 3, 1])
+})
+
+test('coarse updates in separate submissions only trace the fine lens for presentation', () => {
+  const state = { lens: { iteration: 0 }, optics: {}, receiver: {} }
+  const traces = []
+  const model = createSimulation(state, {
+    encode(_encoder, { lens }) { traces.push(lens.iteration); return { iteration: lens.iteration } },
+  }, {
+    encodeStep(_encoder, { lens }) {
+      return { lens: { iteration: lens.iteration + 1 }, done: lens.iteration === 2 }
+    },
+  })
+  assert.equal(model.train({}, 1).preview, undefined)
+  assert.equal(model.train({}, 1).preview, undefined)
+  assert.equal(model.train({}, 1).done, true)
+  assert.deepEqual(traces, [])
+  assert.equal(model.encode({}).result.iteration, 3)
+  assert.deepEqual(traces, [3])
+})
 
 test('export frames the Room area on desktop and mobile and retains the artist’s saved Room orbit', t => {
   const layouts = [
@@ -107,4 +151,43 @@ test('export pause preserves queued changes and training across cancel, completi
   loop.setPaused(false)
   loop.requestFrame()
   assert.equal(frames.size, 0)
+})
+
+test('dense training, display preparation and presentation finish in separate GPU submissions', async t => {
+  let callback, complete
+  globalThis.requestAnimationFrame = fn => { assert.equal(callback, undefined); callback = fn; return 1 }
+  globalThis.cancelAnimationFrame = () => { callback = undefined }
+  t.after(() => { delete globalThis.requestAnimationFrame; delete globalThis.cancelAnimationFrame })
+  const submitted = []
+  const device = { queue: {
+    submit: ([command]) => submitted.push(command),
+    onSubmittedWorkDone: () => new Promise(resolve => { complete = resolve }),
+  } }
+  const loop = createFrameLoop(device, steps => { assert.equal(steps, 0); return 'draw' }, {
+    maxStepsPerFrame: 3, onError: assert.fail,
+    training: { step: () => 'step', prepareDisplay: () => 'prepare' },
+  })
+  async function tick() {
+    assert.ok(callback)
+    const fn = callback
+    callback = undefined
+    fn()
+    assert.equal(callback, undefined, 'Do not enqueue the next stage before the queue fence resolves')
+    complete()
+    await Promise.resolve()
+  }
+  loop.setRunning(true)
+  for (let i = 0; i < 5; i++) await tick()
+  assert.deepEqual(submitted, ['step','step','step','prepare','draw'])
+  await tick()
+  loop.requestFrame() // orbit or paint while a batch of steps is underway
+  await tick()
+  loop.setPaused(true) // export here, between preparation and presentation
+  assert.equal(callback, undefined)
+  loop.setRunning(false)
+  loop.setPaused(false)
+  await tick()
+  assert.deepEqual(submitted.slice(5), ['step','prepare','draw'])
+  assert.equal(callback, undefined)
+  loop.destroy()
 })

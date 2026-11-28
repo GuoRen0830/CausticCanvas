@@ -33,6 +33,13 @@ fn irradianceHeat(value: f32) -> vec4f {
 fn hasApertureColor() -> bool { return (frame.renderFlags & 1u) != 0u; }
 fn isBaseColorView() -> bool { return (frame.renderFlags & 2u) != 0u; }
 
+// Camera visibility was established by the geometric surface. A perturbed
+// normal crossing the view horizon only hides its microfacet highlight.
+// Fade that lobe over two signed 8-bit normal codes to avoid a hard edge.
+fn specularViewWeight(nv: f32) -> f32 {
+  return smoothstep(0.0, 2.0/127.0, nv);
+}
+
 fn litBaseColor(color: vec3f, hasMaterials: bool) -> vec3f {
   // The legacy vertex-color preview uses a warm tint. For comparison use
   // the source albedo of every mesh, including assets without a material file.

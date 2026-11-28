@@ -103,7 +103,7 @@ export async function createForwardModel(
     // Lenses without offsets read this all-zero buffer, so every vertex sits on the grid.
     const zeroOffsets = allocate('Zero vertex offsets', vertexCount * 8, GPUBufferUsage.STORAGE)
     const offsetsOf = (input: ForwardInput) => input.lens.offsetBuffer ?? zeroOffsets
-    const scene = options.designView && await createScenePasses(device, options.designView, faceCount, faceGrid, vertexGrid,
+    const scene = options.designView && await createScenePasses(device, options.designView, faceCount, vertexGrid,
       beams, image, triangleGradients, allocate, options.timestamps)
     async function createPlanePasses() {
       const footprints = allocate('Projected footprints', strategy === 'baseline' ? 144 : faceCount * 144, storage)

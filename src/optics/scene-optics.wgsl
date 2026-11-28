@@ -4,13 +4,14 @@ struct DesignPixel { trianglePlusOne: u32, depth: f32 }
 @group(0) @binding(9) var<storage, read> nodes: array<Node>;
 @group(0) @binding(10) var<storage, read_write> sceneHits: array<Hit>;
 @group(0) @binding(11) var<storage, read> designPixels: array<DesignPixel>;
+@group(1) @binding(2) var<uniform> sceneFirst: u32;
 
 fn values(v: Dual3) -> vec3f { return vec3f(v.x.x, v.y.x, v.z.x); }
 fn dotNormal(n: vec3f, v: Dual3) -> vec4f { return n.x*v.x + n.y*v.y + n.z*v.z; }
 
 @compute @workgroup_size(64)
 fn sceneTrace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let face = opticalIndex(id, groups);
+  let face = sceneFirst + opticalIndex(id, groups);
   if face >= 2u*(p.grid.x-1u)*(p.grid.y-1u) { return; }
   let ids = indices(face);
   let a = vertex(ids.x,vec3f(0));
@@ -77,7 +78,7 @@ fn sameSurface(xy: vec2u, facePlusOne: u32, tri: Triangle, n: vec3f) -> bool {
 
 @compute @workgroup_size(64)
 fn sceneForward(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let face = opticalIndex(id, groups);
+  let face = sceneFirst + opticalIndex(id, groups);
   if face >= arrayLength(&sceneHits) { return; }
   let hit = sceneHits[face];
   if hit.trianglePlusOne == 0u { return; }
@@ -86,7 +87,8 @@ fn sceneForward(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroup
   if !(spot.density.x > 0) { return; }
   let box = bounds(spot.polygon);
   for (var y=box.y; y<box.w; y++) {
-    for (var x=box.x; x<box.z; x++) {
+    let span = footprintRowBounds(spot.polygon, box, y);
+    for (var x=span.x; x<span.y; x++) {
       if sameSurface(vec2u(x,y),hit.trianglePlusOne,tri,spot.normal) {
         addEnergy(y*p.image.x+x, spot.density.x*overlap(spot.polygon,vec2u(x,y)).x);
       }
@@ -96,7 +98,7 @@ fn sceneForward(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroup
 
 @compute @workgroup_size(64)
 fn sceneBackward(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let face = opticalIndex(id, groups);
+  let face = sceneFirst + opticalIndex(id, groups);
   if face >= arrayLength(&sceneHits) { return; }
   triangleGradient[face] = vec4f(0);
   // The same pass runs once per derivativeMode (z, x, y); gather reads each in turn.
@@ -109,7 +111,8 @@ fn sceneBackward(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgrou
   let box = bounds(spot.polygon);
   var gradient = vec3f(0);
   for (var y=box.y; y<box.w; y++) {
-    for (var x=box.x; x<box.z; x++) {
+    let span = footprintRowBounds(spot.polygon, box, y);
+    for (var x=span.x; x<span.y; x++) {
       if sameSurface(vec2u(x,y),hit.trianglePlusOne,tri,spot.normal) {
         let value = mul(spot.density,overlap(spot.polygon,vec2u(x,y)));
         gradient += value.yzw*pixelGradient[y*p.image.x+x];

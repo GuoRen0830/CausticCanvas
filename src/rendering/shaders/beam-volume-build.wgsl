@@ -1,7 +1,7 @@
 struct VolumeParams {
   grid: vec2u, strata: vec2u,
   aperture: vec2f, hasHits: u32, hasColor: u32,
-  lower: vec3f, pad1: f32,
+  lower: vec3f, wholeUnit: f32,
   cellSize: vec3f, pad2: f32,
   resolution: vec3u, pad3: u32,
 }
@@ -12,8 +12,8 @@ struct VolumeParams {
 @group(0) @binding(5) var<storage, read> triangles: array<Triangle>;
 @group(0) @binding(6) var<storage, read_write> field: array<atomic<u32>>;
 @group(0) @binding(7) var lightVolume: texture_storage_3d<rgba16float, write>;
-@group(0) @binding(8) var<storage, read_write> filteredRows: array<u32>;
 @group(0) @binding(9) var apertureColor: texture_2d<f32>;
+@group(1) @binding(2) var<uniform> firstSample: u32;
 override traceSampleHits: bool = false;
 
 fn vertex(id: u32) -> vec3f {
@@ -33,22 +33,32 @@ fn flatIndex(cell: vec3u, size: vec3u) -> u32 {
   return (cell.z * size.y + cell.y) * size.x + cell.x;
 }
 
-fn addFluence(index: u32, amount: f32) {
-  if (!(amount > 0.0)) { return; }
-  // WGSL has no native atomicAdd on f32. Saturate at the representable
-  // texture range even when many bright samples converge to the same cell.
-  var old = atomicLoad(&field[index]);
-  loop {
-    let next = bitcast<u32>(min(65504.0, bitcast<f32>(old) + amount));
-    if (old == next) { break; }
-    let changed = atomicCompareExchangeWeak(&field[index], old, next);
-    if (changed.exchanged) { break; }
-    old = changed.old_value;
-  }
-}
-
 fn voxelCount() -> u32 {
   return volume.resolution.x * volume.resolution.y * volume.resolution.z;
+}
+
+fn overflowWord(index: u32) -> u32 {
+  return 6u * voxelCount() + (index >> 5u);
+}
+
+fn addFluence(index: u32, amount: f32) {
+  if (!(amount > 0.0)) { return; }
+  // Native integer adds have bounded work even when thousands of caustic
+  // samples meet in one cell. Two words preserve faint and bright shafts.
+  let scaled = min(amount, 65504.0) / volume.wholeUnit;
+  var whole = u32(scaled);
+  let fraction = u32(round(fract(scaled) * 4294967296.0));
+  if (fraction != 0u) {
+    let old = atomicAdd(&field[2u*index], fraction);
+    whole += u32(old > 0xffffffffu - fraction);
+  }
+  if (whole != 0u) {
+    let old = atomicAdd(&field[2u*index + 1u], whole);
+    if (old > 0xffffffffu - whole) {
+      // A wrapped 64-bit total already exceeds the rgba16float range.
+      atomicOr(&field[overflowWord(index)], 1u << (index & 31u));
+    }
+  }
 }
 
 fn deposit(cell: vec3i, amount: f32, tint: vec3f) {
@@ -62,12 +72,13 @@ fn deposit(cell: vec3i, amount: f32, tint: vec3f) {
   }
 }
 
-@compute @workgroup_size(8, 8)
-fn inject(@builtin(global_invocation_id) id: vec3u) {
-  if (any(id.xy >= volume.strata)) { return; }
+@compute @workgroup_size(64)
+fn inject(@builtin(global_invocation_id) invocation: vec3u) {
+  let seed = invocation.x + firstSample;
+  if (seed >= volume.strata.x * volume.strata.y) { return; }
+  let id = vec2u(seed % volume.strata.x, seed / volume.strata.x);
   // Sampling in undeformed aperture UV gives each source triangle the same
   // probability. Its actual displaced area is already included in beam.w.
-  let seed = id.x + id.y * volume.strata.x;
   let uv = (vec2f(id.xy) + vec2f(jitter(2u * seed), jitter(2u * seed + 1u))) / vec2f(volume.strata);
   let cells = volume.grid - 1u;
   let position = uv * vec2f(cells);
@@ -78,13 +89,15 @@ fn inject(@builtin(global_invocation_id) id: vec3u) {
   let ray = beams[face];
   if (!(ray.w > 0.0)) { return; }
   let i = cell.y * volume.grid.x + cell.x;
-  let a = vertex(select(i, i + 1u, second));
-  let b = vertex(select(i + 1u, i + volume.grid.x + 1u, second));
-  let c = vertex(i + volume.grid.x);
+  let ids = vec3u(select(i, i + 1u, second), select(i + 1u, i + volume.grid.x + 1u, second), i + volume.grid.x);
+  let a = vertex(ids.x);
+  let b = vertex(ids.y);
+  let c = vertex(ids.z);
   let centroid = (a + b + c) / 3.0;
   let bary = select(vec3f(1.0 - local.x - local.y, local.x, local.y),
                     vec3f(1.0 - local.y, local.x + local.y - 1.0, 1.0 - local.x), second);
   let origin = a * bary.x + b * bary.y + c * bary.z;
+  let direction = volumeSampleDirection(ids, array(a,b,c), bary, ray.xyz);
   var tint = vec3f(1.0);
   if (volume.hasColor != 0u) {
     let texel = apertureTexel(select(centroid.xy, origin.xy, traceSampleHits),
@@ -94,10 +107,10 @@ fn inject(@builtin(global_invocation_id) id: vec3u) {
   }
   var end = 1e20;
   if (volume.hasHits != 0u) {
-    end = volumeHitDistance(origin, ray.xyz, centroid, face);
+    end = volumeHitDistance(origin, direction, centroid, face);
   }
   let start = (origin - volume.lower) / volume.cellSize;
-  let velocity = ray.xyz / volume.cellSize;
+  let velocity = direction / volume.cellSize;
   var enter = 0.0;
   for (var k = 0u; k < 3u; k++) {
     if (abs(velocity[k]) < 1e-12) {
@@ -152,15 +165,31 @@ fn inject(@builtin(global_invocation_id) id: vec3u) {
   }
 }
 
+// After all deposits, keep a float in the low word. The horizontal filter
+// can then reuse the high word for its output without overwriting neighbours.
+@compute @workgroup_size(16, 16)
+fn unpackFluence(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id >= volume.resolution)) { return; }
+  let cell = flatIndex(id, volume.resolution);
+  for (var channel = 0u; channel < select(1u, 3u, volume.hasColor != 0u); channel++) {
+    let i = cell + channel * voxelCount();
+    let low = atomicLoad(&field[2u*i]);
+    let high = atomicLoad(&field[2u*i + 1u]);
+    let capped = (atomicLoad(&field[overflowWord(i)]) & (1u << (i & 31u))) != 0u;
+    let value = volume.wholeUnit * (f32(high) + f32(low) * (1.0/4294967296.0));
+    atomicStore(&field[2u*i], bitcast<u32>(select(min(65504.0, value), 65504.0, capped)));
+  }
+}
+
 fn rowSample(id: vec3u, dx: i32) -> vec3f {
   let x = i32(id.x) + dx;
   if (x < 0 || x >= i32(volume.resolution.x)) { return vec3f(0); }
   let index = flatIndex(vec3u(u32(x), id.yz), volume.resolution);
-  let r = bitcast<f32>(atomicLoad(&field[index]));
+  let r = bitcast<f32>(atomicLoad(&field[2u*index]));
   if (volume.hasColor == 0u) { return vec3f(r); }
   let stride = voxelCount();
-  return vec3f(r, bitcast<f32>(atomicLoad(&field[index + stride])),
-    bitcast<f32>(atomicLoad(&field[index + 2u * stride])));
+  return vec3f(r, bitcast<f32>(atomicLoad(&field[2u*(index + stride)])),
+    bitcast<f32>(atomicLoad(&field[2u*(index + 2u * stride)])));
 }
 
 // One common contrast reference preserves the hue of a narrow coloured shaft.
@@ -179,16 +208,17 @@ fn filterRows(@builtin(global_invocation_id) id: vec3u) {
   let broad = (peak(rowSample(id, -6)) + peak(rowSample(id, 6))
     + 4.0 * (peak(rowSample(id, -3)) + peak(rowSample(id, 3))) + 6.0 * peak(center)) / 16.0;
   let index = flatIndex(id, volume.resolution);
-  filteredRows[index] = pack2x16float(vec2f(narrow.r, broad));
+  atomicStore(&field[2u*index + 1u], pack2x16float(vec2f(narrow.r, broad)));
   if (volume.hasColor != 0u) {
-    filteredRows[index + voxelCount()] = pack2x16float(narrow.gb);
+    atomicStore(&field[2u*(index + voxelCount()) + 1u], pack2x16float(narrow.gb));
   }
 }
 
 fn columnSample(id: vec3u, dy: i32, size: vec3u, plane: u32) -> vec2f {
   let y = i32(id.y) + dy;
   if (y < 0 || y >= i32(size.y)) { return vec2f(0); }
-  return unpack2x16float(filteredRows[plane + flatIndex(vec3u(id.x, u32(y), id.z), size)]);
+  let index = plane + flatIndex(vec3u(id.x, u32(y), id.z), size);
+  return unpack2x16float(atomicLoad(&field[2u*index + 1u]));
 }
 
 @compute @workgroup_size(16, 16)

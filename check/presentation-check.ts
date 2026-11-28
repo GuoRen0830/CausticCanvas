@@ -95,6 +95,11 @@ export async function checkPresentation(device: GPUDevice, report: (line: string
       }
     }
 
+    // Room reprojects the same face rays when the camera orbits.
+    const faceIrradiance = await render('irradiance')
+    await render('lit', 0, side)
+    if (!equal(faceIrradiance, await render('irradiance'))) throw Error('Orbiting changed irradiance at the original camera pose.')
+
     // Draw the same optical plate at two roughnesses and two camera angles.
     // The shear pivots around the plate's depth, keeping its projected pixels fixed.
     const oblique = mat4.copy(vp)

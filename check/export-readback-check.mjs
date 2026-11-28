@@ -8,7 +8,7 @@ import { createServer } from 'vite'
 // can be checked byte-for-byte on machines without a WebGPU adapter.
 function readbackDevice(onMap, hardwareBlend) {
   const live = new Set(), scopes = [], tiles = []
-  const attempts = []
+  const attempts = [], cornerFields = []
   const noop = () => {}
   const descriptor = value => value
   const pass = { setPipeline: noop, setBindGroup: noop, draw: noop, dispatchWorkgroups: noop, end: noop }
@@ -23,7 +23,7 @@ function readbackDevice(onMap, hardwareBlend) {
   }
   const device = {
     features: new Set(hardwareBlend ? ['float32-blendable'] : []),
-    limits: { maxTextureDimension2D: 4096, maxStorageBufferBindingSize: 2 ** 27 },
+    limits: { maxTextureDimension2D: 4096, maxStorageBufferBindingSize: 2 ** 27, minUniformBufferOffsetAlignment: 256 },
     queue: { submit: noop, onSubmittedWorkDone: async () => {}, writeBuffer(buffer, _offset, data) {
       assert.ok(live.has(buffer), 'modified a borrowed input')
       if (buffer.label === 'Export image coordinates') origin = Array.from(data)
@@ -31,14 +31,18 @@ function readbackDevice(onMap, hardwareBlend) {
     pushErrorScope(filter) { scopes.push(filter) },
     async popErrorScope() { assert.ok(scopes.pop()); return null },
     createBuffer(desc) {
-      return track({ ...desc, bytes: new Uint8Array(desc.size), mapped: false,
+      return track({ ...desc, bytes: new Uint8Array(desc.size), mapped: !!desc.mappedAtCreation,
         async mapAsync() { assert.ok(!this.mapped); this.mapped = true; if (this.containsPixels) onMap(tiles.length) },
         getMappedRange() { assert.ok(this.mapped); return this.bytes.buffer },
         unmap() { assert.ok(this.mapped); this.mapped = false },
       })
     },
-    createTexture: desc => track({ ...desc, createView() { return this } }),
+    createTexture(desc) {
+      if (desc.label === 'Refracted lens corner directions and hits') cornerFields.push(desc.size)
+      return track({ ...desc, width: desc.size[0], height: desc.size[1], createView() { return this } })
+    },
     createShaderModule: descriptor, createRenderPipelineAsync: descriptor, createComputePipelineAsync: descriptor,
+    createComputePipeline: desc => ({ ...desc, getBindGroupLayout: () => ({}) }),
     createRenderPipeline: desc => ({ ...desc, getBindGroupLayout: i => desc.layout.bindGroupLayouts[i] }),
     createBindGroupLayout: descriptor, createPipelineLayout: descriptor, createBindGroup: descriptor,
     createCommandEncoder: () => ({
@@ -65,7 +69,7 @@ function readbackDevice(onMap, hardwareBlend) {
       },
     }),
   }
-  return { device, live, scopes, tiles, attempts }
+  return { device, live, scopes, tiles, attempts, cornerFields }
 }
 
 async function setupRoom(t) {
@@ -75,7 +79,7 @@ async function setupRoom(t) {
     },
     GPUMapMode: { READ: 1 }, GPUShaderStage: { COMPUTE: 4, VERTEX: 1, FRAGMENT: 2 },
     GPUBufferUsage: { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 },
-    GPUTextureUsage: { COPY_SRC: 1, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
+    GPUTextureUsage: { COPY_SRC: 1, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 },
   }
   for (const [key, value] of Object.entries(globals)) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key)
@@ -100,12 +104,13 @@ test('Room renderer assembles padded RGBA tiles, reports progress and frees an i
   for (const mode of ['hardware', 'software', 'cancel']) {
     const cancel = mode === 'cancel'
     const stop = new AbortController()
-    const { device, scopes, live, tiles, attempts } = readbackDevice(tile => {
+    const { device, scopes, live, tiles, attempts, cornerFields } = readbackDevice(tile => {
       if (cancel && tile === 2) stop.abort()
     }, mode !== 'software')
     const progress = []
     const width = 137, height = 133
     const output = renderRoomExport(device, room, { width, height, tileSize: 70, viewProjection: mat4.identity(),
+      projectionMode: mode === 'software' ? 'face' : undefined,
       signal: stop.signal, onProgress: f => progress.push(f) })
     if (cancel) {
       await assert.rejects(output, { name: 'AbortError' })
@@ -125,6 +130,7 @@ test('Room renderer assembles padded RGBA tiles, reports progress and frees an i
     assert.equal(progress[0], 0)
     assert.ok(progress.every((f, i) => f >= 0 && f <= 1 && (i === 0 || f >= progress[i-1])))
     assert.equal(live.size, 0)
+    assert.equal(cornerFields.length, mode === 'software' ? 0 : 1)
     assert.deepEqual(scopes, [])
   }
 })
@@ -133,7 +139,7 @@ test('Room and export use the selected material pass while Debug continues to in
   const { site, room } = await setupRoom(t)
   const { createBeamRenderer } = await site.ssrLoadModule('/src/rendering/beam-renderer.ts')
   const { renderRoomExport } = await site.ssrLoadModule('/src/rendering/room-export.ts')
-  const { device, live } = readbackDevice(() => {}, true)
+  const { device, live, cornerFields } = readbackDevice(() => {}, true)
   const renderer = createBeamRenderer(device, 'rgba8unorm', room.opticalToWorld, room.exposure, room.geometry)
   const output = { width: 9, height: 7, createView() { return this } }
   const viewProjection = mat4.identity()
@@ -151,6 +157,7 @@ test('Room and export use the selected material pass while Debug continues to in
     preview('lit', false)
     preview('lit', true)
     assert.deepEqual(draws, ['material', 'base-color', 'map-inspection', 'material', 'base-color', 'material'])
+    assert.equal(cornerFields.length, 0, 'Room and Debug never allocate the export corner field')
 
     const request = { width: 9, height: 7, tileSize: 4, viewProjection, signal: new AbortController().signal }
     for (const enabled of [undefined, false, true]) {

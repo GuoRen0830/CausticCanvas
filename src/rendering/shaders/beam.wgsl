@@ -69,7 +69,7 @@ fn pbrRadiance(pixel: vec2i, base: vec3f, n: vec3f, roughness: f32, metallic: f3
   let visible = textureLoad(sceneObject, pixel, 0);
   let geometric = normalize(unpack4x8snorm(visible.g).xyz);
   let ngl = dot(geometric,l);
-  if (nv <= 0.0 || nl <= 0.0 || ngl <= 0.0) { return fill; }
+  if (nl <= 0.0 || ngl <= 0.0) { return fill; }
   let irradiance = smoothedIrradiance(pixel, geometric, visible.r);
   if (all(irradiance <= vec3f(0))) { return fill; }
   let h = normalize(l + v);
@@ -87,7 +87,7 @@ fn pbrRadiance(pixel: vec2i, base: vec3f, n: vec3f, roughness: f32, metallic: f3
   let lambdaL = nv * sqrt(nl*nl*(1.0-a2) + a2);
   let visibility = 0.5 / max(lambdaV + lambdaL, 1e-5);
   let diffuse = (1.0-metallic)*(vec3f(1)-f)*base / 3.14159265;
-  let brdf = diffuse + f*distribution*visibility;
+  let brdf = diffuse + f*distribution*visibility*specularViewWeight(nv);
   // Splat irradiance already contains the geometric incidence cosine. The
   // bounded ratio only replaces it with shading-normal incidence.
   let correction = min(nl/max(ngl, 1e-4), 4.0);

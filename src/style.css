@@ -144,6 +144,11 @@ button {
   font-size: 13px;
 }
 
+.export-field:has(input[role='switch']) {
+  margin-top: 12px;
+  cursor: pointer;
+}
+
 #export-size {
   min-width: 0;
   max-width: 72%;
@@ -528,12 +533,13 @@ h3 {
   color: var(--ink);
 }
 
-#room-options:disabled label {
+#room-options:disabled label,
+.export-field:has(input:disabled) {
   opacity: 0.45;
   cursor: default;
 }
 
-#room-options input {
+input[role='switch'] {
   appearance: none;
   position: relative;
   flex: none;
@@ -546,7 +552,7 @@ h3 {
   cursor: inherit;
 }
 
-#room-options input::before {
+input[role='switch']::before {
   content: '';
   position: absolute;
   inset: 2px auto 2px 2px;
@@ -555,23 +561,23 @@ h3 {
   background: var(--ink-soft);
 }
 
-#room-options input:checked {
+input[role='switch']:checked {
   border-color: var(--ink);
   background: var(--ink);
 }
 
-#room-options input:checked::before {
+input[role='switch']:checked::before {
   transform: translateX(12px);
   background: var(--panel);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  #room-options input::before { transition: transform 0.15s ease; }
+  input[role='switch']::before { transition: transform 0.15s ease; }
 }
 
 @media (forced-colors: active) {
-  #room-options input { appearance: auto; }
-  #room-options input::before { content: none; }
+  input[role='switch'] { appearance: auto; }
+  input[role='switch']::before { content: none; }
 }
 
 #beam-view {
@@ -600,7 +606,7 @@ h3 {
 #footnote {
   position: absolute;
   left: 348px;
-  right: 414px;
+  right: 568px;
   bottom: 28px;
   display: flex;
   flex-wrap: wrap;
@@ -668,7 +674,7 @@ h3 {
   display: none;
 }
 
-@media (min-width: 761px) and (max-width: 900px) {
+@media (min-width: 761px) and (max-width: 1040px) {
   #footnote { right: 24px; bottom: 68px; }
 }
 
@@ -732,9 +738,12 @@ h3 {
   #recolor { padding-inline: 4px; }
 }
 
-@media (max-width: 400px) {
+@media (max-width: 560px), (min-width: 761px) and (max-width: 900px) {
   #room-options { flex-direction: column; gap: 0; }
   #room-options label { justify-content: space-between; padding-block: 3px; }
-  #design-panel { bottom: 96px; }
-  #footnote { bottom: 76px; }
+  #footnote { bottom: 105px; }
+}
+
+@media (max-width: 560px) {
+  #design-panel { bottom: 124px; }
 }

@@ -145,10 +145,11 @@ export async function checkSceneTraining(device: GPUDevice, report: (line: strin
   }
 }
 
-// Exercises multiple rows in both face and vertex dispatches on a standard device.
+// Exercises multiple dispatch batches for both faces and vertices on a standard device.
 // Only run on request: the beam and triangle-gradient buffers are 128 MiB each.
 export async function checkLargeSceneDispatch(device: GPUDevice, report: (line: string) => void) {
-  const lens = createFlatLens(device, { ...config.lens, columns: 2049, rows: 2049 })
+  // Binary-exact vertex spacing isolates tail indexing from f32 area rounding.
+  const lens = createFlatLens(device, { ...config.lens, columns: 2049, rows: 2049, sizeX: 0.125, sizeY: 0.125 })
   const mesh = parseObjMesh(plate)
   const fitted = placeObjOnReceiver(mesh, config.lens, config.receiver)
   // Keep the large dispatch's outermost lens vertices over the test floor.

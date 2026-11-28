@@ -11,6 +11,7 @@ export function createRoomLightPaths(device: GPUDevice, layout: GPUBindGroupLayo
   const glass = createRoomGlass(device)
   let sampledResult: ForwardResult | undefined
   let sampledFilter: GPUTextureView | undefined
+  let sampledCorners: GPUTextureView | undefined
   let sampledColorRevision = 0
   let sampledDuringTraining = false
   let lastUpdate = -Infinity
@@ -23,7 +24,7 @@ export function createRoomLightPaths(device: GPUDevice, layout: GPUBindGroupLayo
     prepare(encoder: GPUCommandEncoder, output: GPUTexture, depth: GPUTextureView,
       vp: Mat4, inverseVP: Mat4, result: ForwardResult, offsets: GPUBuffer,
       incidentIrradiance: number, relativeIOR: number, training: boolean,
-      colorFilter?: GPUTextureView, colorRevision = 0) {
+      colorFilter?: GPUTextureView, colorRevision = 0, corners?: GPUTextureView) {
       const { lens } = result.beams
       const z = result.receiver.z
       const now = performance.now()
@@ -31,10 +32,11 @@ export function createRoomLightPaths(device: GPUDevice, layout: GPUBindGroupLayo
       // during optimization, then resolve the settled lens at full density.
       const needsField = sampledResult !== result || sampledFilter !== colorFilter ||
         sampledColorRevision !== colorRevision || (sampledDuringTraining && !training)
-      if (needsField && (!training || now - lastUpdate >= 100)) {
-        volume.update(encoder, result, offsets, z, training, colorFilter)
+      if (sampledCorners !== corners || (needsField && (!training || now - lastUpdate >= 100))) {
+        volume.update(encoder, result, offsets, z, training, colorFilter, corners, incidentIrradiance)
         sampledResult = result
         sampledFilter = colorFilter
+        sampledCorners = corners
         sampledColorRevision = colorRevision
         sampledDuringTraining = training
         lastUpdate = now

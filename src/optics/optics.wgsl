@@ -172,11 +172,39 @@ fn bounds(f: Footprint) -> vec4u {
   let hi = vec2u(clamp(floor(max(a,max(b,c)))+1,vec2f(0),vec2f(p.image)));
   return vec4u(lo,hi);
 }
+
+// At grazing incidence a thin triangle can span the whole receiver diagonally.
+// Clip its three edges to this pixel row before visiting candidate columns.
+// The actual per-pixel clipping and its derivatives are still evaluated below.
+fn footprintRowBounds(f: Footprint, box: vec4u, y: u32) -> vec2u {
+  if (box.z <= box.x + 8u || box.w <= box.y + 1u) { return box.xz; }
+  let row = vec2f(f32(y), f32(y + 1u));
+  var lo = f32(box.z);
+  var hi = f32(box.x);
+  var maxX = 0.0;
+  for (var i = 0u; i < 3u; i++) {
+    let a = vec2f(f.corners[i].x.x, f.corners[i].y.x);
+    let b = vec2f(f.corners[(i+1u)%3u].x.x, f.corners[(i+1u)%3u].y.x);
+    maxX = max(maxX, max(abs(a.x), abs(b.x)));
+    if (min(a.y,b.y) > row.y || max(a.y,b.y) < row.x) { continue; }
+    var xs = vec2f(a.x, b.x);
+    if (a.y != b.y) {
+      let t = clamp((row-a.y)/(b.y-a.y), vec2f(0.0), vec2f(1.0));
+      xs = a.x + t*(b.x-a.x);
+    }
+    lo = min(lo, min(xs.x, xs.y));
+    hi = max(hi, max(xs.x, xs.y));
+  }
+  // A conservative pad also includes just-touching pixels used by the VJP.
+  let pad = 1.0 + maxX*1e-6;
+  return vec2u(clamp(floor(vec2f(lo-pad,hi+pad))+vec2f(0,1), vec2f(f32(box.x)), vec2f(f32(box.z))));
+}
 fn addEnergy(index: u32, value: f32) {
   if !(value > 0) { return; }
   var old = atomicLoad(&energy[index]);
   loop {
     let updated = bitcast<u32>(bitcast<f32>(old)+value);
+    if updated == old { break; }
     let attempt = atomicCompareExchangeWeak(&energy[index],old,updated);
     if attempt.exchanged { break; }
     old = attempt.old_value;

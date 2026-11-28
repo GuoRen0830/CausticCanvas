@@ -6,12 +6,23 @@ const sRGBToLinear = Float32Array.from({ length: 256 }, (_, byte) => {
   return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
 })
 
+// Canvas readback unpremultiplies antialiased edges at 8-bit precision. When
+// all strokes really used one ink, retain the brush RGB even at low alpha.
+// History and device recovery keep the same ImageData objects.
+const snapshotInk = new WeakMap<ImageData, string>() // '' denotes an empty pad.
+
+export interface DrawingSnapshot {
+  strokes: ImageData
+  history: ImageData[]
+}
+
 export function createDrawingPad(
   canvas: HTMLCanvasElement,
   size: Pick<TargetImage, 'width' | 'height'>,
   onChange: (target: TargetImage) => void,
   view?: DesignView,
   onHistory?: (canUndo: boolean) => void,
+  saved?: DrawingSnapshot,
 ) {
   const { width, height } = size
   if (
@@ -19,6 +30,9 @@ export function createDrawingPad(
     width < 1 || height < 1
   ) {
     throw new Error('Drawing dimensions must be positive integers.')
+  }
+  if (saved && (saved.strokes.width !== width || saved.strokes.height !== height)) {
+    throw new Error('The drawing does not match this scene.')
   }
 
   const context = canvas.getContext('2d', { willReadFrequently: true })
@@ -69,11 +83,13 @@ export function createDrawingPad(
   let previous = { x: 0, y: 0 }
   const events = new AbortController()
 
-  const publish = (remember = true) => {
+  let strokeInk: string | undefined
+  const publish = (remember = true, ink?: string) => {
     const strokes = context.getImageData(0, 0, width, height)
     const pixels = strokes.data
     const old = previousPixels?.data
     let clipped = false, shapeChanged = false, colorChanged = false, usesColor = false
+    const straight = ink ? [1,3,5].map(offset => parseInt(ink.slice(offset, offset+2), 16)) : undefined
 
     for (let i = 0; i < values.length; i++) {
       const p = 4 * i
@@ -85,18 +101,20 @@ export function createDrawingPad(
       if (alpha !== oldAlpha) shapeChanged = true
       if (!alpha && !oldAlpha) continue
       for (let c = 0; c < 3; c++) {
+        if (straight && alpha) pixels[p + c] = straight[c]
         const channel = alpha ? pixels[p + c] : 255
         if (channel !== 255) usesColor = true
         if (channel !== (oldAlpha ? old![p + c] : 255)) colorChanged = true
       }
     }
 
-    if (clipped) context.putImageData(strokes, 0, 0)
+    if (clipped || straight) context.putImageData(strokes, 0, 0)
     if (previousPixels && !shapeChanged && !colorChanged) return
     if (remember && previousPixels) {
       history.push(previousPixels)
       if (history.length > historyLimit) history.shift()
     }
+    if (ink !== undefined) snapshotInk.set(strokes, ink)
     previousPixels = strokes
     onHistory?.(history.length > 0)
     if (shapeChanged) {
@@ -136,6 +154,10 @@ export function createDrawingPad(
   const startStroke = (event: PointerEvent) => {
     if (activePointer !== null || !event.isPrimary || event.button !== 0) return
     activePointer = event.pointerId
+    const ink = context.fillStyle
+    const previousInk = previousPixels && snapshotInk.get(previousPixels)
+    strokeInk = typeof ink === 'string' && /^#[a-f\d]{6}$/i.test(ink) && (previousInk === '' || previousInk === ink)
+      ? ink : undefined
     previous = pointFromEvent(event)
 
     // Keep receiving events when the pointer leaves the canvas.
@@ -159,13 +181,13 @@ export function createDrawingPad(
     if (event.pointerId !== activePointer) return
     if (event.type === 'pointerup') moveStroke(event)
     releasePointer()
-    publish()
+    publish(true, strokeInk)
   }
 
   const clear = () => {
     releasePointer()
     context.clearRect(0, 0, canvas.width, canvas.height)
-    publish()
+    publish(true, '')
   }
 
   const undo = () => {
@@ -173,7 +195,7 @@ export function createDrawingPad(
     const snapshot = history.pop()
     if (!snapshot) return
     context.putImageData(snapshot, 0, 0)
-    publish(false)
+    publish(false, snapshotInk.get(snapshot))
   }
 
   const options = { signal: events.signal }
@@ -182,12 +204,27 @@ export function createDrawingPad(
   canvas.addEventListener('pointerup', finishStroke, options)
   canvas.addEventListener('pointercancel', finishStroke, options)
   canvas.addEventListener('lostpointercapture', finishStroke, options)
-  clear()
+  if (saved) {
+    history.push(...saved.history)
+    context.putImageData(saved.strokes, 0, 0)
+    publish(false, snapshotInk.get(saved.strokes))
+  } else clear()
 
   return {
     clear,
+    snapshot(): DrawingSnapshot {
+      // A device can be lost with the pen still down. Include the unfinished
+      // stroke and let Undo return to the last committed target.
+      if (activePointer !== null) {
+        const strokes = context.getImageData(0, 0, width, height)
+        if (strokeInk !== undefined) snapshotInk.set(strokes, strokeInk)
+        return { strokes, history: [...history, previousPixels!].slice(-historyLimit) }
+      }
+      return { strokes: previousPixels!, history: history.slice() }
+    },
     setColor(color: string) {
       context.strokeStyle = context.fillStyle = color
+      if (activePointer !== null && context.fillStyle !== strokeInk) strokeInk = undefined
     },
     setRecolor(enabled: boolean) {
       context.globalCompositeOperation = enabled ? 'source-atop' : 'source-over'

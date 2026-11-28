@@ -65,6 +65,7 @@ struct StepState {
 // Caustic image (group 1), one binding per output kind.
 @group(1) @binding(0) var<storage, read> causticBuffer: array<f32>;
 @group(1) @binding(1) var causticTexture: texture_2d<f32>;
+@group(1) @binding(2) var<uniform> firstVertex: u32;
 
 // Update bindings (group 0 of the update layout).
 @group(0) @binding(4) var<storage, read_write> heights: array<f32>;
@@ -257,7 +258,7 @@ fn gaussianAlong(vertex: u32, axis: u32, source: u32, width: f32, creaseSlope: f
 
 @compute @workgroup_size(64)
 fn smoothGradientX(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = id.x + id.y * groups.x * 64u;
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) {
     return;
   }
@@ -266,7 +267,7 @@ fn smoothGradientX(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgr
 
 @compute @workgroup_size(64)
 fn smoothGradientY(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = id.x + id.y * groups.x * 64u;
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) {
     return;
   }
@@ -283,7 +284,7 @@ fn smoothGradientY(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgr
 // the gradient.
 @compute @workgroup_size(64)
 fn computeCurvature(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = id.x + id.y * groups.x * 64u;
+  let vertex = updateVertexIndex(id, groups);
   let count = params.gridSize.x * params.gridSize.y;
   if (vertex >= count) {
     return;
@@ -361,7 +362,7 @@ fn cellFaces(cellColumn: u32, cellRow: u32) -> array<vec3<u32>, 2> {
 // Add regularization gradients to the optical gradient written by the forward model.
 @compute @workgroup_size(64)
 fn addRegularization(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = id.x + id.y * groups.x * 64u;
+  let vertex = updateVertexIndex(id, groups);
   let columns = params.gridSize.x;
   let rows = params.gridSize.y;
   if (vertex >= columns * rows) {
@@ -422,7 +423,7 @@ fn adamDelta(vertex: u32) -> f32 {
 
 @compute @workgroup_size(64)
 fn adamUpdate(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = id.x + id.y * groups.x * 64u;
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) {
     return;
   }
@@ -435,7 +436,7 @@ fn adamUpdate(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups)
 // free after adamStep, so they hold the step between the three passes.
 @compute @workgroup_size(64)
 fn adamStep(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = id.x + id.y * groups.x * 64u;
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) {
     return;
   }
@@ -444,7 +445,7 @@ fn adamStep(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) g
 
 @compute @workgroup_size(64)
 fn smoothUpdateX(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = id.x + id.y * groups.x * 64u;
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) {
     return;
   }
@@ -453,7 +454,7 @@ fn smoothUpdateX(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgrou
 
 @compute @workgroup_size(64)
 fn applySmoothUpdateY(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = id.x + id.y * groups.x * 64u;
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) {
     return;
   }
@@ -498,8 +499,8 @@ fn blurOffsets(vertex: u32, axis: u32, source: u32) -> vec2<f32> {
   return sum / weightSum;
 }
 
-fn motionVertex(id: vec3u, groups: vec3u) -> u32 {
-  return id.x + id.y * groups.x * 64u;
+fn updateVertexIndex(id: vec3u, groups: vec3u) -> u32 {
+  return firstVertex + id.x + id.y * groups.x * 64u;
 }
 
 // Surface slope at a vertex from central differences over the displaced
@@ -527,7 +528,7 @@ fn displacedSlope(vertex: u32) -> vec2<f32> {
 // heightGradient still holds the full height gradient.
 @compute @workgroup_size(64)
 fn tangentialGradient(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = motionVertex(id, groups);
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) { return; }
   let optical = offsetGradient[vertex];
   var g = vec2<f32>(finiteGradient(optical.x), finiteGradient(optical.y));
@@ -540,14 +541,14 @@ fn tangentialGradient(@builtin(global_invocation_id) id: vec3u, @builtin(num_wor
 
 @compute @workgroup_size(64)
 fn blurOffsetGradientX(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = motionVertex(id, groups);
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) { return; }
   scratch[vertex] = blurOffsets(vertex, 0u, 0u);
 }
 
 @compute @workgroup_size(64)
 fn blurOffsetGradientY(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = motionVertex(id, groups);
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) { return; }
   offsetGradient[vertex] = blurOffsets(vertex, 1u, 1u);
 }
@@ -555,7 +556,7 @@ fn blurOffsetGradientY(@builtin(global_invocation_id) id: vec3u, @builtin(num_wo
 // Discrete Laplacian of the displacement in vertex spacings; zero on the border.
 @compute @workgroup_size(64)
 fn offsetCurvature(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = motionVertex(id, groups);
+  let vertex = updateVertexIndex(id, groups);
   let columns = params.gridSize.x;
   let rows = params.gridSize.y;
   if (vertex >= columns * rows) { return; }
@@ -573,7 +574,7 @@ fn offsetCurvature(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgr
 // slide along their edge of the aperture.
 @compute @workgroup_size(64)
 fn proposeOffsets(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = motionVertex(id, groups);
+  let vertex = updateVertexIndex(id, groups);
   let columns = params.gridSize.x;
   let rows = params.gridSize.y;
   if (vertex >= columns * rows) { return; }
@@ -624,7 +625,7 @@ fn grid(vertex: u32) -> vec2<f32> {
 // any mix of accepted and rejected moves leaves every face valid.
 @compute @workgroup_size(64)
 fn acceptOffsets(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = motionVertex(id, groups);
+  let vertex = updateVertexIndex(id, groups);
   let columns = params.gridSize.x;
   let rows = params.gridSize.y;
   if (vertex >= columns * rows) { return; }
@@ -659,7 +660,7 @@ fn acceptOffsets(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgrou
 // a half-updated mesh.
 @compute @workgroup_size(64)
 fn commitOffsets(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let vertex = motionVertex(id, groups);
+  let vertex = updateVertexIndex(id, groups);
   if (vertex >= params.gridSize.x * params.gridSize.y) { return; }
   if (params.xyTangential > 0.0) {
     let step = scratch[vertex] - offsets[vertex];

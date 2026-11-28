@@ -2,6 +2,7 @@ import { mat4 } from 'wgpu-matrix'
 import { createFlatLens } from '../src/geometry/lens-mesh'
 import { buildDesignView } from '../src/optics/design-view'
 import { createForwardModel } from '../src/optics/forward-model'
+import { createBeamRenderer } from '../src/rendering/beam-renderer'
 import { renderRoomExport } from '../src/rendering/room-export'
 import { createSceneRenderer } from '../src/rendering/scene-renderer'
 import type { SceneGeometry } from '../src/rendering/scene-mesh'
@@ -23,7 +24,9 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     color: [0.6,0.6,0.6], roughness: 0.35, metallic: 1,
   }]]) }
   const design = buildDesignView(mesh, receiver)
-  const optics = { lensIOR: 1.5, outsideIOR: 1, incidentIrradiance: 1 }
+  // A finite air path needs several output codes of signal above the export
+  // dither. Scale surface exposure inversely so the metal test stays unsaturated.
+  const optics = { lensIOR: 1.5, outsideIOR: 1, incidentIrradiance: 12 }
   const input = { lens, receiver, optics }
   const forward = await createForwardModel(device, input, { designView: design })
   const scene = await createSceneRenderer(device, mesh, mat4.identity(), geometry.materials)
@@ -53,10 +56,11 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     const borrowed = [lens.heightBuffer, result.beams.buffer, result.firstHits.buffer, result.caustic.buffer]
     const before = await Promise.all(borrowed.map(capture))
     const source = { geometry, opticalToWorld: mat4.identity(), result, scene,
-      exposure: 0.15, environmentLight: 0, incidentIrradiance: 1, relativeIOR: 1.5, lightPathsVisible: false }
+      exposure: 0.15 / optics.incidentIrradiance, environmentLight: 0,
+      incidentIrradiance: optics.incidentIrradiance, relativeIOR: 1.5, lightPathsVisible: false }
     const vp = mat4.scaling([2/receiver.sizeX, -2/receiver.sizeY, 1])
     const signal = new AbortController().signal
-    const request = { width: 73, height: 49, viewProjection: vp, signal }
+    const request = { width: 73, height: 49, viewProjection: vp, signal, projectionMode: 'face' as const }
     const white = await renderRoomExport(device, source, request)
     const pixel = (image: ImageData, x: number, y: number, channel: number) =>
       image.data[(y * image.width + x) * 4 + channel]
@@ -64,6 +68,57 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     if (middle < 32 || Math.abs(middle - pixel(white, 13, 23, 0)) > 3 ||
         Math.abs(middle - pixel(white, 58, 23, 0)) > 3) {
       throw Error('Collimated light on the polished plate acquired a lens-center highlight or disappeared.')
+    }
+
+    // Keep geometry and light fixed. The rasterized normal tilts 45 degrees;
+    // orbiting just past its horizon must retain the illuminated dielectric.
+    const vertices = mesh.vertices.slice()
+    for (let i = 0; i < vertices.length; i += 11) vertices.set([Math.SQRT1_2, 0, -Math.SQRT1_2], i+3)
+    const matte = new Map([['metal', { color: [0.65,0.65,0.65] as [number,number,number], roughness: 0.6 }]])
+    const slab = await createSceneRenderer(device, { ...mesh, vertices,
+      draws: mesh.draws.map(draw => ({ ...draw, doubleSided: true })) }, mat4.identity(), matte)
+    const room = { ...source, geometry: { ...geometry, materials: matte }, scene: slab, exposure: 1 / optics.incidentIrradiance }
+    const renderer = createBeamRenderer(device, 'rgba8unorm', room.opticalToWorld, room.exposure, room.geometry)
+    const screen = device.createTexture({ size: [33,33], format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+    const centerPixel = device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    renderer.setLightPathsVisible(false)
+    renderer.setEnvironmentLight(0)
+    renderer.setReferenceIrradiance(room.incidentIrradiance)
+    async function horizonSample(shear: number, fromBehind = false) {
+      const camera = mat4.copy(vp)
+      camera[8] = shear*vp[0]
+      camera[12] = -camera[8]*receiver.z
+      if (fromBehind) {
+        // Look at the unlit underside; keep the projected plate centered at the same depth.
+        camera[0] *= -1
+        camera[10] = -1
+        camera[14] = 2*receiver.z
+      }
+      slab.update(camera)
+      const draw = device.createCommandEncoder()
+      renderer.render(draw, screen, camera, 'lit', result, slab.draw)
+      draw.copyTextureToBuffer({ texture: screen, origin: [16,16] }, { buffer: centerPixel }, [1,1])
+      device.queue.submit([draw.finish()])
+      await centerPixel.mapAsync(GPUMapMode.READ)
+      const preview = new Uint8Array(centerPixel.getMappedRange())[0]
+      centerPixel.unmap()
+      const image = await renderRoomExport(device, room, { width: 33, height: 33, viewProjection: camera, signal })
+      return [preview, pixel(image,16,16,0)]
+    }
+    try {
+      const lit = await horizonSample(-0.94), tangent = await horizonSample(-1), grazing = await horizonSample(-1.06)
+      if (lit.some((v,i) => Math.min(v,tangent[i],grazing[i]) < 55 || Math.abs(v-grazing[i]) > 8)) {
+        throw Error(`Grazing diffuse in [Room, export] jumped or vanished: ${lit}; ${tangent}; ${grazing}.`)
+      }
+      const underside = await horizonSample(0, true)
+      if (underside.some(v => v > 1)) throw Error('A geometrically backlit underside received direct light.')
+      await slab.replaceMaterials(geometry.materials!, signal)
+      const hiddenSpecular = await horizonSample(-1.06)
+      if (hiddenSpecular.some(v => v > 1)) throw Error('A conductor emitted a direct highlight behind its shading horizon.')
+      report(`PASS lit dielectric across the view horizon [Room, export]: ${lit} to ${grazing}. Occluded microfacet highlight: ${hiddenSpecular}.`)
+    } finally {
+      centerPixel.destroy(); screen.destroy(); renderer.destroy(); slab.destroy()
     }
 
     const colored = { ...source, colorFilter: filter.createView() }
@@ -105,6 +160,10 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     const paths = { ...colored, lightPathsVisible: true }
     const visible = await renderRoomExport(device, paths, sideRequest)
     const visibleTiled = await renderRoomExport(device, paths, { ...sideRequest, tileSize: 24 })
+    // Flat glass has a single physical ray direction for both reconstructions.
+    // A colored, oblique, tiled frame exercises the shared-corner volume path.
+    const smoothTiled = await renderRoomExport(device, paths,
+      { ...sideRequest, projectionMode: 'continuous', tileSize: 24 })
     for (const row of [9, 24]) {
       const start = row * request.width * 4
       if (!visible.data.subarray(start, start + request.width * 4)
@@ -114,6 +173,9 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     }
     if (visible.data.some((v,i) => Math.abs(v - visibleTiled.data[i]) > 2)) {
       throw Error('Splitting the volume integration into tiles introduced a seam.')
+    }
+    if (visible.data.some((v,i) => Math.abs(v - smoothTiled.data[i]) > 2)) {
+      throw Error('Continuous projection changed the colored light volume of a flat lens.')
     }
 
     const stop = new AbortController()

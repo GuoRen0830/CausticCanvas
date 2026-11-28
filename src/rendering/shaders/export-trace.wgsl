@@ -15,33 +15,51 @@ fn traceChildren(@builtin(local_invocation_index) lane: u32, @builtin(global_inv
     let ray = beams[face];
     var hits = vec4u(0u);
     if (ray.w > 0.0) {
+      let parent = parentSource(face);
+      let corners = exportCorners(face, ray.xyz);
       for (var child = 0u; child < 4u; child++) {
-        let vertices = sourcePatch(face, child);
+        let vertices = subdividePatch(parent, child);
+        let direction = patchDirection(corners, child);
         let center = (vertices[0] + vertices[1] + vertices[2]) / 3.0;
-        let hit = closestHit(center, ray.xyz);
+        let hit = closestHit(center, direction);
         if (hit.trianglePlusOne == 0u) { continue; }
         let tri = triangles[hit.trianglePlusOne - 1u];
-        let n = receivingNormal(tri, ray.xyz);
-        let cosine = -dot(n, ray.xyz);
+        let n = receivingNormal(tri, direction);
+        let cosine = -dot(n, direction);
         if (cosine <= 0.0) { continue; }
         hits[child] = hit.trianglePlusOne;
+        let footprint = projectPatch(parent, corners, child, direction, tri, n);
         for (var corner = 0u; corner < 3u; corner++) {
-          let p = vertices[corner];
-          let destination = p + ray.xyz * (dot(n, p - tri.a) / cosine);
+          let destination = footprint.points[corner];
           lo = min(lo, destination);
           hi = max(hi, destination);
         }
       }
-      if (hits.x != 0u && all(hits == vec4u(hits.x))) {
+      if (hits.x != 0u && all(hits == vec4u(hits.x)) &&
+          (corners.mapped == 0u || all(corners.ids == vec3u(hits.x)))) {
         var uniformFilter = true;
         if (hasApertureColor()) {
-          let p = sourcePatch(face, 4u);
+          let p = parent;
           let size = textureDimensions(apertureFilter);
           let t = apertureTexel(p[0].xy, frame.aperture, size);
           uniformFilter = all(t == apertureTexel(p[1].xy, frame.aperture, size)) &&
                           all(t == apertureTexel(p[2].xy, frame.aperture, size));
         }
-        if (uniformFilter) { hits.x |= 0x80000000u; }
+        if (uniformFilter) {
+          if (corners.mapped != 0u) {
+            // Include the exact merged footprint even at a numerically singular focus.
+            let d = patchDirection(corners, 4u);
+            let tri = triangles[hits.x - 1u];
+            let n = receivingNormal(tri, d);
+            if (-dot(n,d) > 1e-7) {
+              let whole = projectPatch(parent, corners, 4u, d, tri, n);
+              for (var k = 0u; k < 3u; k++) {
+                lo = min(lo,whole.points[k]); hi = max(hi,whole.points[k]);
+              }
+              hits.x |= 0x80000000u;
+            }
+          } else { hits.x |= 0x80000000u; }
+        }
       }
     }
     hitIds[face] = hits;

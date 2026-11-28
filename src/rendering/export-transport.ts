@@ -1,5 +1,10 @@
 import type { Mat4 } from 'wgpu-matrix'
 import type { TriangleBeamField } from '../contracts'
+import type { ProjectionMode } from './room-export'
+import { createCornerProjection } from './corner-projection'
+import cornerRay from './shaders/corner-ray.wgsl?raw'
+import cornerRead from './shaders/corner-projection-read.wgsl?raw'
+import cornerSource from './shaders/export-corners.wgsl?raw'
 import apertureUV from './shaders/aperture-uv.wgsl?raw'
 import common from './shaders/beam-common.wgsl?raw'
 import hitTypes from './shaders/scene-hit.wgsl?raw'
@@ -65,12 +70,13 @@ function buffer(binding: number, resource: GPUBuffer): GPUBindGroupEntry {
 export async function createExportTransport(
   device: GPUDevice, field: TriangleBeamField, triangles: GPUBuffer, nodes: GPUBuffer,
   colorFilter: GPUTextureView | undefined, signal: AbortSignal, progress?: (fraction: number) => void,
+  options?: { projectionMode: ProjectionMode; relativeIOR: number },
 ) {
   signal.throwIfAborted()
   const { lens } = field
   const count = 2 * (lens.columns - 1) * (lens.rows - 1)
   const blocks = Math.ceil(count / blockFaces)
-  const owned: (GPUBuffer | GPUTexture)[] = []
+  const owned: { destroy(): void }[] = []
   const temporary: GPUBuffer[] = []
   function allocate(label: string, size: number, usage: GPUBufferUsageFlags, transient = false) {
     const b = device.createBuffer({ label, size, usage })
@@ -78,7 +84,7 @@ export async function createExportTransport(
     else owned.push(b)
     return b
   }
-  const release = (resources: (GPUBuffer | GPUTexture)[]) => {
+  const release = (resources: { destroy(): void }[]) => {
     for (const resource of resources.splice(0)) resource.destroy()
   }
   const destroy = () => release(owned)
@@ -97,6 +103,16 @@ export async function createExportTransport(
     const lensParams = allocate('Export tracing lens', 176, uniform, true)
     const batch = allocate('Export tracing batch', 16, uniform, true)
     const offsets = lens.offsetBuffer ?? allocate('Zero export lens offsets', lens.columns * lens.rows * 8, S)
+    let cornerView: GPUTextureView | undefined
+    if (options?.projectionMode === 'continuous') {
+      const corners = createCornerProjection(device)
+      owned.push(corners)
+      const encoder = device.createCommandEncoder({ label: 'Export shared corner directions and receivers' })
+      cornerView = corners.encode(encoder, field, offsets, options.relativeIOR, triangles, nodes)
+      device.queue.submit([encoder.finish()])
+      await device.queue.onSubmittedWorkDone()
+      signal.throwIfAborted()
+    }
     let filter = colorFilter
     if (!filter) {
       const texture = device.createTexture({ label: 'Unused export filter', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -117,11 +133,15 @@ export async function createExportTransport(
     const fieldLayout = device.createBindGroupLayout({ entries: [
       storage(0, C | V), storage(1, C | V), storage(2, C | V),
       { binding: 5, visibility: C | V, texture: { sampleType: 'unfilterable-float' } },
+      ...(cornerView ? [{ binding: 6, visibility: C | V, texture: { sampleType: 'uint' as const } }] : []),
     ] })
     const fieldGroup = device.createBindGroup({ layout: fieldLayout, entries: [
       buffer(0, lens.heightBuffer), buffer(1, field.buffer), buffer(2, offsets), { binding: 5, resource: filter },
+      ...(cornerView ? [{ binding: 6, resource: cornerView }] : []),
     ] })
-    const sharedCode = [apertureUV, common, hitTypes, geometry, query, source].join('\n')
+    const selection = cornerView ? [cornerRay, cornerRead, cornerSource].join('\n') :
+      'fn exportCorners(face:u32, d:vec3f) -> ExportCorners { return parallelCorners(d); }'
+    const sharedCode = [apertureUV, common, hitTypes, geometry, query, source, selection].join('\n')
     const traceLayout = device.createBindGroupLayout({ entries: [
       storage(0, C), storage(1, C), storage(2, C, true), storage(3, C, true),
       { binding: 4, visibility: C, buffer: { type: 'uniform' } },
@@ -225,7 +245,7 @@ export async function createExportTransport(
       return result
     }
     return {
-      format, offsets, destroy,
+      format, offsets, cornerView, destroy,
       async render(
         frame: GPUBuffer, targets: TileTargets, localVP: Mat4, materialLighting: boolean,
         abort: AbortSignal, onProgress?: (fraction: number) => void,

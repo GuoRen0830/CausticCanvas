@@ -77,7 +77,9 @@ export async function createSceneSession(
     let lightPathsVisible = true
     let materialsEnabled = true
     let roomExposure: number = config.rendering.causticExposure
-    let resultMayLagLens = false
+    let evaluation: 'current' | 'previous' | 'missing' = 'current'
+    let resultUpdated = false
+    let trainingInProgress = false
     // The forward buffers may be reused. Recompute from the current evaluation,
     // and keep both color textures on the GPU between updates and during camera motion.
     function updateColor(encoder: GPUCommandEncoder, target: TargetImage | null, training: boolean, evaluated: boolean) {
@@ -124,8 +126,37 @@ export async function createSceneSession(
       beams!.setExposure(roomExposure)
     }
 
+    function evaluate(encoder: GPUCommandEncoder) {
+      result = simulation.encode(encoder).result
+      resultUpdated = true
+      evaluation = 'current'
+    }
+
+    function train(encoder: GPUCommandEncoder, count: number) {
+      optimizer?.setTarget(state.target)
+      if (!state.target) { trainingInProgress = false; return false }
+      const { done, preview } = simulation.train(encoder, count)
+      evaluation = preview ? 'previous' : 'missing'
+      if (preview) {
+        result = preview
+        resultUpdated = true
+      }
+      trainingInProgress = !done
+      return done
+    }
+
+    function prepareDisplay(encoder: GPUCommandEncoder) {
+      if (!state.target) optimizer?.setTarget(null)
+      const restoreInitialLens = !state.target && state.lens.heightBuffer !== initialLens.heightBuffer
+      if (restoreInitialLens) state.lens = initialLens
+      if (restoreInitialLens || evaluation === 'missing') evaluate(encoder)
+      exposeFor(state.target)
+      updateColor(encoder, state.target, trainingInProgress, resultUpdated)
+      resultUpdated = false
+    }
+
     return {
-      state, canOptimize: !!optimizer, destroy,
+      state, canOptimize: !!optimizer, destroy, train, prepareDisplay,
       replaceMaterials: scene.replaceMaterials,
       mapCoverage: scene.mapCoverage,
       setTarget(target: TargetImage | null) {
@@ -133,6 +164,7 @@ export async function createSceneSession(
           throw new Error('Brush colors must have one RGB triplet per target pixel.')
         }
         state.target = target?.values.some((value, i) => value > 0 && designView.surfaceAreas[i] > 0) ? target : null
+        if (!state.target) trainingInProgress = false
         return state.target !== null
       },
       setLightPathsVisible(value: boolean) {
@@ -153,13 +185,12 @@ export async function createSceneSession(
           const encoder = device.createCommandEncoder({ label: 'Evaluate lens for export' })
           const restoreInitialLens = !state.target && state.lens.heightBuffer !== initialLens.heightBuffer
           if (restoreInitialLens) state.lens = initialLens
-          const evaluate = resultMayLagLens || restoreInitialLens
-          if (evaluate) result = simulation.encode(encoder).result
+          if (evaluation !== 'current' || restoreInitialLens) evaluate(encoder)
           exposeFor(state.target)
-          updateColor(encoder, state.target, false, evaluate)
+          updateColor(encoder, state.target, false, resultUpdated)
+          resultUpdated = false
           device.queue.submit([encoder.finish()])
           await device.queue.onSubmittedWorkDone()
-          resultMayLagLens = false
         } finally {
           const [invalid, memory] = await Promise.all([device.popErrorScope(), device.popErrorScope()])
           if (!request.signal.aborted && (invalid || memory)) throw new Error((invalid || memory)!.message)
@@ -173,23 +204,11 @@ export async function createSceneSession(
       },
       render(encoder: GPUCommandEncoder, output: GPUTexture, preview: GPUTexture, vp: Mat4,
         mode: BeamView, steps: number) {
-        optimizer?.setTarget(state.target)
-        exposeFor(state.target)
-        let done = false
-        const restoreInitialLens = !state.target && state.lens.heightBuffer !== initialLens.heightBuffer
-        if (restoreInitialLens) state.lens = initialLens
-        const evaluated = restoreInitialLens || (!!state.target && steps > 0)
-        if (evaluated) {
-          const batch = simulation.encode(encoder, state.target ? steps : 0)
-          result = batch.result
-          done = batch.done
-          resultMayLagLens = !!state.target && steps > 0 && !done
-        }
-        const training = !!state.target && steps > 0 && !done
-        updateColor(encoder, state.target, training, evaluated)
+        const done = steps > 0 && train(encoder, steps)
+        prepareDisplay(encoder)
         beams!.setReferenceIrradiance(state.optics.incidentIrradiance)
         scene!.update(vp)
-        beams!.render(encoder, output, vp, mode, result, scene!.draw, training, materialsEnabled)
+        beams!.render(encoder, output, vp, mode, result, scene!.draw, trainingInProgress, materialsEnabled)
         const pass = encoder.beginRenderPass({ label: 'Caustic preview', colorAttachments: [{
           view: preview.createView(), clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: 'store',
         }] })
