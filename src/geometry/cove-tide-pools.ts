@@ -63,10 +63,13 @@ function relief(x: number, z: number) {
 // Both the lens solver and the camera get the same rock mesh and the same
 // waterline, clipped to the rock faces which actually lie below each pool.
 export function makeCoveTidePools(stone: SceneMaterial, water: SceneMaterial) {
+  const dryColor: Point = [0.295,0.275,0.217], wetColor: Point = [0.148,0.164,0.138], algalColor: Point = [0.142,0.175,0.102]
+  // Retain the three editable rock regions. They share the same continuously
+  // interpolated color and surface finish where their triangles meet.
+  const shelfStone: SceneMaterial = { ...stone, color: dryColor, roughness: 0.90, vertexColor: true,
+    vertexWetness: { saturatedRed: 0.30, saturatedRoughness: 0.24 } }
   const materials = new Map<string, SceneMaterial>([
-    ['bedrock', { ...stone, color: [0.295,0.275,0.217], roughness: 0.90 }],
-    ['wet strata', { ...stone, color: [0.148,0.164,0.138], roughness: 0.34 }],
-    ['algal rock', { ...stone, color: [0.142,0.175,0.102], roughness: 0.46 }],
+    ['bedrock', shelfStone], ['wet strata', shelfStone], ['algal rock', shelfStone],
     ['rock pool', { color: [0.78,0.90,0.75], map: water.map, clamp: true, roughness: 0.18 }],
     ['limpet lip', { color: [0.255,0.225,0.166], roughness: 0.72 }],
     ['limpet shell', { color: [0.62,0.56,0.42], roughness: 0.37 }],
@@ -112,17 +115,28 @@ export function makeCoveTidePools(stone: SceneMaterial, water: SceneMaterial) {
     for (let j = 2; j < ids.length; j++) tri('rock pool',ids[0],ids[j-1],ids[j])
   }
   const cols = 52, rows = 44, grid: Sample[] = []
+  function coverageBelow(height: number, waterline: number, band: number) {
+    const t = saturate(0.5 + (waterline - height) / band)
+    return t*t*(3-2*t)
+  }
+  const growthAt = (x: number, z: number) => 0.024*Math.sin(6*x+1.7*z) + 0.023*Math.sin(8.8*z-2.1*x)
   for (let j=0;j<=rows;j++) for (let i=0;i<=cols;i++) {
     const x=-5.91+3.10*i/cols, z=-0.02+2.77*j/rows
     const { y, edge } = relief(x,z), p: Point = [x,y,z]
-    grid.push({ position:p, edge, index:vertex(p,rockNormal(x,z),[0.58*x,-0.58*z],2) })
+    const index = vertex(p,rockNormal(x,z),[0.58*x,-0.58*z],2)
+    const growth = growthAt(x,z), wet = coverageBelow(y+0.35*growth,0.15,0.10), algae = coverageBelow(y+growth,0.095,0.085)
+    for (let k=0;k<3;k++) {
+      const tinted = dryColor[k] + wet*(wetColor[k]-dryColor[k])
+      vertices[index*sceneVertexStride+6+k] = (tinted + algae*(algalColor[k]-tinted)) / dryColor[k]
+    }
+    grid.push({ position:p, edge, index })
   }
   function rockFace(a: Sample,b: Sample,c: Sample) {
     if (Math.max(a.edge,b.edge,c.edge) < -0.035) return
     const points = [a.position,b.position,c.position]
     const x=(points[0][0]+points[1][0]+points[2][0])/3, z=(points[0][2]+points[1][2]+points[2][2])/3
     const y=(points[0][1]+points[1][1]+points[2][1])/3
-    const growth=0.024*Math.sin(6*x+1.7*z) + 0.023*Math.sin(8.8*z-2.1*x)
+    const growth=growthAt(x,z)
     const finish=y+growth < 0.095 ? 'algal rock' : y+0.35*growth < 0.15 ? 'wet strata' : 'bedrock'
     tri(finish,a.index,b.index,c.index)
     for (const [i,pool] of pools.entries()) if (signedDistance(x,z,pool.outline) > -0.078) {

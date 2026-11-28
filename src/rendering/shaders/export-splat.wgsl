@@ -1,4 +1,5 @@
 override materialLighting: bool = true;
+@group(0) @binding(7) var visibleReceiver: texture_2d<u32>;
 
 struct ExportSplat {
   @builtin(position) position: vec4f,
@@ -160,12 +161,28 @@ fn shadowed(p: vec3f, l: vec3f, distanceToLens: f32, receiver: u32) -> bool {
     if (!intersectsNode(node, p, l, limit)) { id = node.escape; continue; }
     for (var j = node.first; j < node.first + node.count; j++) {
       if (j == receiver) { continue; }
-      let t = triangleDistance(triangles[j], p, axes);
+      let t = triangleDistance(triangles[j], p, axes, true);
       if (t > bias && t < limit) { return true; }
     }
     id++;
   }
   return false;
+}
+
+// Intersect the camera ray with the rasterized triangle's plane, relative to
+// a vertex on that plane. Using the two screen coordinates avoids inverting
+// quantized camera depth when the near plane is close or the view is grazing.
+fn pointOnReceiver(ndc: vec2f, tri: Triangle, n: vec3f, fallback: vec3f) -> vec3f {
+  let m = frame.localVP;
+  let w = vec3f(m[0].w, m[1].w, m[2].w);
+  let x = vec3f(m[0].x, m[1].x, m[2].x) - ndc.x * w;
+  let y = vec3f(m[0].y, m[1].y, m[2].y) - ndc.y * w;
+  let yn = cross(y,n);
+  let det = dot(x,yn);
+  if (abs(det) <= 1e-7 * length(cross(x,y))) { return fallback; }
+  let a = m * vec4f(tri.a,1);
+  let rhs = ndc * a.w - a.xy;
+  return tri.a + (rhs.x * yn + rhs.y * cross(n,x)) / det;
 }
 
 fn directBrdf(base: vec3f, n: vec3f, l: vec3f, v: vec3f, roughness: f32, metallic: f32) -> vec3f {
@@ -190,12 +207,25 @@ fn directBrdf(base: vec3f, n: vec3f, l: vec3f, v: vec3f, roughness: f32, metalli
   return nl * (diffuse + fresnel * distribution * visibility * specularViewWeight(nv));
 }
 
+fn onReceiverPlane(point: vec3f, plane: vec4f) -> bool {
+  let scale = dot(abs(point),abs(plane.xyz)) + abs(plane.w);
+  return abs(dot(point,plane.xyz) + plane.w) <= max(1e-7, 8.0 * 1.192093e-7 * scale);
+}
+
 fn exportRadiance(input: ExportSplat) -> vec4f {
   let pixel = vec2i(input.position.xy);
   let visible = textureLoad(sceneObject, pixel, 0);
-  if (visible.r != input.receiver.x) { discard; }
-  let ng = normalize(unpack4x8snorm(visible.g).xyz);
-  if (dot(ng,input.hitPlane.xyz) < 0.85) { discard; }
+  if (visible.r == 0u) { discard; }
+  let actual = textureLoad(visibleReceiver, pixel, 0).r;
+  if (visible.r != input.receiver.x) {
+    // One continuous receiver may be authored as multiple objects. Let the
+    // footprint cross their boundary only if the visible face shares its plane.
+    if (actual == 0u) { discard; }
+    let tri = triangles[actual - 1u];
+    if (!(onReceiverPlane(tri.a, input.hitPlane) && onReceiverPlane(tri.b, input.hitPlane) &&
+          onReceiverPlane(tri.c, input.hitPlane))) { discard; }
+  }
+  var ng = normalize(unpack4x8snorm(visible.g).xyz);
   let covered = coveredSample(input);
   if (!(covered.z > 0.0)) { discard; }
 
@@ -203,11 +233,10 @@ fn exportRadiance(input: ExportSplat) -> vec4f {
   let pixelToNdc = vec2f(2,-2) / frame.targetSize;
   let ndc = input.position.xy * pixelToNdc + vec2f(-1,1);
   let h = inverse * vec4f(ndc, textureLoad(sceneDepth, pixel, 0), 1.0);
-  let p = h.xyz/h.w;
+  let depthPoint = h.xyz/h.w;
   let hx = h + inverse[0] * pixelToNdc.x;
   let hy = h + inverse[1] * pixelToNdc.y;
-  let pixelMeters = max(length(hx.xyz/hx.w-p), length(hy.xyz/hy.w-p));
-  if (abs(dot(input.hitPlane, vec4f(p,1))) > 2e-5 + 0.25 * pixelMeters) { discard; }
+  let pixelMeters = max(length(hx.xyz/hx.w-depthPoint), length(hy.xyz/hy.w-depthPoint));
 
   // Intersect the ray through the coverage centroid with the G-buffer
   // surface's tangent plane. This works for off-axis and orthographic tiles.
@@ -219,8 +248,20 @@ fn exportRadiance(input: ExportSplat) -> vec4f {
   let hc = h + delta.x * inverse[0] + delta.y * inverse[1];
   let q = hc.xyz / hc.w;
   let nv = dot(ng, v);
-  var samplePoint = p;
-  if (abs(nv) > 1e-5) { samplePoint = q + v * (dot(ng,p-q) / nv); }
+  var samplePoint = depthPoint;
+  if (abs(nv) > 1e-5) { samplePoint = q + v * (dot(ng,depthPoint-q) / nv); }
+  var receiver = input.receiver.y;
+  if (actual != 0u) {
+    receiver = actual - 1u;
+    let tri = triangles[receiver];
+    let geometric = normalize(cross(tri.b-tri.a, tri.c-tri.a));
+    ng = select(geometric, -geometric, dot(geometric,ng) < 0.0);
+    samplePoint = pointOnReceiver(sampleNdc, tri, ng, samplePoint);
+  }
+  if (dot(ng,input.hitPlane.xyz) < 0.85) { discard; }
+  if (receiver != input.receiver.y || actual == 0u) {
+    if (abs(dot(input.hitPlane, vec4f(samplePoint,1))) > 2e-5 + 0.25 * pixelMeters) { discard; }
+  }
   var l = -input.directionAndTinyArea.xyz;
   var distanceToLens: f32;
   var fluxDensity = input.fluxDensity;
@@ -241,7 +282,7 @@ fn exportRadiance(input: ExportSplat) -> vec4f {
   let ngl = dot(ng,l);
   if (!(ngl > 0.0)) { discard; }
   if (!(distanceToLens > 0.0)) { discard; }
-  if (shadowed(samplePoint, l, distanceToLens, input.receiver.y)) { discard; }
+  if (shadowed(samplePoint, l, distanceToLens, receiver)) { discard; }
 
   let base = litBaseColor(textureLoad(albedo, pixel, 0).rgb, materialLighting);
   let physical = unpack4x8unorm(textureLoad(sceneMaterial, pixel, 0).r);

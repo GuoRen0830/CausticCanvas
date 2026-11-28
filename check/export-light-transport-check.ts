@@ -42,14 +42,25 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
     const depth = target('depth24plus').createView()
     const receiverZ = 0.6, blockerZ = 0.3
 
-    function geometry(scene: 'plane' | 'split' | 'sliver') {
+    type BlockerSide = 'front' | 'back' | 'both'
+    type Fixture = 'plane' | 'split' | 'sliver' | 'seam'
+    function geometry(scene: Fixture, side: BlockerSide = 'front') {
       const vertices: number[] = [], indices: number[] = []
+      const draws: { firstIndex: number; indexCount: number; doubleSided: boolean }[] = []
       function polygon(points: number[][], z: number, id: number) {
         const first = vertices.length / 11
+        const firstIndex = indices.length
+        if (id === 2 && side !== 'front') points.reverse()
         for (const [x, y] of points) vertices.push(x, y, z, 0, 0, -1, 1, 1, 1, 0, id)
         for (let i = 1; i + 1 < points.length; i++) indices.push(first, first + i, first + i + 1)
+        draws.push({ firstIndex, indexCount: indices.length - firstIndex, doubleSided: id === 2 && side === 'both' })
       }
-      polygon([[-3, -2], [-3, 5], [5, -2]], receiverZ, 1)
+      if (scene === 'seam') {
+        polygon([[-3,-2], [-3,5], [-0.25,5], [-0.25,-2]], receiverZ, 1)
+        polygon([[-0.25,-2], [-0.25,5], [5,5], [5,-2]], receiverZ, 2)
+      } else {
+        polygon([[-3, -2], [-3, 5], [5, -2]], receiverZ, 1)
+      }
       if (scene === 'split') {
         polygon([[-1, -1], [-1, 0.5], [0.5, -1], [0.5, -1.25]], blockerZ, 2)
       } else if (scene === 'sliver') {
@@ -59,12 +70,12 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
         // A backward visibility ray must stop at the lens before this large plate.
         polygon([[-3, -2], [-3, 5], [5, -2]], -0.15, 3)
       }
-      const bvh = buildSceneBvh({ vertices: Float32Array.from(vertices), indices: Uint32Array.from(indices) })
+      const bvh = buildSceneBvh({ vertices: Float32Array.from(vertices), indices: Uint32Array.from(indices), draws })
       return [upload(bvh.triangles, GPUBufferUsage.STORAGE), upload(bvh.nodes, GPUBufferUsage.STORAGE)] as const
     }
-    async function create(scene: 'split' | 'sliver', direction: number[], projectionMode?: 'continuous') {
+    async function create(scene: Fixture, direction: number[], projectionMode?: 'continuous', side?: BlockerSide) {
       const buffer = upload(Float32Array.of(...direction, 0.5, 0, 0, 1, 0), GPUBufferUsage.STORAGE)
-      return keep(await createExportTransport(device, { buffer, lens }, ...geometry(scene), undefined, signal,
+      return keep(await createExportTransport(device, { buffer, lens }, ...geometry(scene, side), undefined, signal,
         undefined, projectionMode && { projectionMode, relativeIOR: 1.7 }))
     }
     type Transport = Awaited<ReturnType<typeof create>>
@@ -146,6 +157,32 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
     const smoothSliver = await capture(await create('sliver', [0, 0, 1], 'continuous'), receiverZ, 1)
     if (smoothSliver[14 + size * 8] > 1e-5 || smoothSliver[18 + size * 8] < 0.30) {
       throw Error('Continuous projection failed the thin-blocker visibility test')
+    }
+
+    // A single-sided sheet viewed from behind by the lamp must agree with
+    // the artist's top-light view. Check both forward hits and reverse shadows.
+    for (const side of ['back', 'both'] as const) {
+      const sheet = await create('split', [0,0,1], 'continuous', side)
+      const received = flux(await capture(sheet, receiverZ, 1))
+      const thin = await create('sliver', [0,0,1], 'continuous', side)
+      const atShadow = (await capture(thin, receiverZ, 1))[14 + size * 8]
+      const visible = side === 'both'
+      report(`Reversed ${side} sheet: ${received.toFixed(4)} W on floor, thin-shadow radiance ${atShadow.toFixed(4)}.`)
+      if (Math.abs(received - (visible ? 0.375 : 0.5)) > 0.006 ||
+          Math.abs(atShadow - (visible ? 0 : 1/Math.PI)) > 0.002) {
+        throw Error('Forward receiver and backward shadow rays disagree with material sidedness.')
+      }
+    }
+
+    // A boundary between two coplanar imported objects crosses several
+    // beam footprints. Composite each plate's G-buffer samples on its side.
+    const seam = await create('seam', [0,0,1], 'continuous')
+    const left = await capture(seam, receiverZ, 1), right = await capture(seam, receiverZ, 2)
+    const joined = left.map((value, i) => i % size < size / 4 ? value : right[i])
+    report(`Coplanar object seam: ${flux(joined).toFixed(4)} W on joined floor.`)
+    const whole = await capture(await create('plane', [0,0,1], 'continuous'), receiverZ, 1)
+    if (joined.some((v,i) => Math.abs(v - whole[i]) > 0.002)) {
+      throw Error('Splitting a coplanar receiver into objects introduced a seam in the light.')
     }
 
     // Magnify the project's initial uniform aperture onto a larger flat patch.

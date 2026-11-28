@@ -6,11 +6,6 @@ const sRGBToLinear = Float32Array.from({ length: 256 }, (_, byte) => {
   return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
 })
 
-// Canvas readback unpremultiplies antialiased edges at 8-bit precision. When
-// all strokes really used one ink, retain the brush RGB even at low alpha.
-// History and device recovery keep the same ImageData objects.
-const snapshotInk = new WeakMap<ImageData, string>() // '' denotes an empty pad.
-
 export interface DrawingSnapshot {
   strokes: ImageData
   history: ImageData[]
@@ -72,6 +67,14 @@ export function createDrawingPad(
   context.lineWidth = Math.min(width, height) * 0.05
   context.lineCap = 'round'
   context.lineJoin = 'round'
+  // Measure just the active stroke on transparent pixels. This preserves its
+  // coverage even over an opaque previous stroke, including in Recolor mode.
+  const layer = document.createElement('canvas')
+  layer.width = width
+  layer.height = height
+  const inkContext = layer.getContext('2d', { willReadFrequently: true })!
+  inkContext.lineCap = inkContext.lineJoin = 'round'
+  const brushContexts = [context, inkContext]
 
   let version = 0, colorVersion = 0
   let previousPixels: ImageData | undefined
@@ -83,38 +86,60 @@ export function createDrawingPad(
   let previous = { x: 0, y: 0 }
   const events = new AbortController()
 
-  let strokeInk: string | undefined
-  const publish = (remember = true, ink?: string) => {
-    const strokes = context.getImageData(0, 0, width, height)
+  const readStroke = () => {
+    const strokes = inkContext.getImageData(0, 0, width, height)
+    const pixels = strokes.data
+    const old = previousPixels!.data
+    const recolor = context.globalCompositeOperation === 'source-atop'
+    // Brush inputs use opaque sRGB hex. Reading their RGB back from an 8-bit
+    // premultiplied edge can otherwise turn a low-coverage amber pixel yellow.
+    const ink = inkContext.fillStyle
+    const rgb = typeof ink === 'string' && /^#[\da-f]{6}$/i.test(ink)
+      ? [1, 3, 5].map(offset => parseInt(ink.slice(offset, offset + 2), 16)) : undefined
+    const priorPixels = new Uint32Array(old.buffer, old.byteOffset, old.length / 4)
+    const output = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4)
+    for (let p = 0; p < pixels.length; p += 4) {
+      const i = p / 4
+      if (pixels[p + 3] === 0 || view?.surfaceAreas[i] === 0) {
+        output[i] = priorPixels[i]
+        continue
+      }
+      const coverage = pixels[p + 3] / 255
+      const prior = old[p + 3] / 255
+      const alpha = recolor ? prior : coverage + (1 - coverage) * prior
+      const weight = recolor ? coverage : coverage / alpha
+      for (let c = 0; c < 3; c++) {
+        const pigment = rgb?.[c] ?? pixels[p + c]
+        pixels[p + c] = alpha ? Math.round(old[p + c] + weight * (pigment - old[p + c])) : 0
+      }
+      pixels[p + 3] = Math.round(255 * alpha)
+    }
+    return strokes
+  }
+
+  const publish = (strokes: ImageData, remember = true) => {
     const pixels = strokes.data
     const old = previousPixels?.data
-    let clipped = false, shapeChanged = false, colorChanged = false, usesColor = false
-    const straight = ink ? [1,3,5].map(offset => parseInt(ink.slice(offset, offset+2), 16)) : undefined
+    let shapeChanged = false, colorChanged = false, usesColor = false
 
     for (let i = 0; i < values.length; i++) {
       const p = 4 * i
-      if (pixels[p + 3] && view?.surfaceAreas[i] === 0) {
-        pixels[p + 3] = 0
-        clipped = true
-      }
       const alpha = pixels[p + 3], oldAlpha = old?.[p + 3] ?? 0
       if (alpha !== oldAlpha) shapeChanged = true
       if (!alpha && !oldAlpha) continue
       for (let c = 0; c < 3; c++) {
-        if (straight && alpha) pixels[p + c] = straight[c]
         const channel = alpha ? pixels[p + c] : 255
         if (channel !== 255) usesColor = true
         if (channel !== (oldAlpha ? old![p + c] : 255)) colorChanged = true
       }
     }
 
-    if (clipped || straight) context.putImageData(strokes, 0, 0)
+    context.putImageData(strokes, 0, 0)
     if (previousPixels && !shapeChanged && !colorChanged) return
     if (remember && previousPixels) {
       history.push(previousPixels)
       if (history.length > historyLimit) history.shift()
     }
-    if (ink !== undefined) snapshotInk.set(strokes, ink)
     previousPixels = strokes
     onHistory?.(history.length > 0)
     if (shapeChanged) {
@@ -122,7 +147,7 @@ export function createDrawingPad(
       values = Float32Array.from({ length: width * height }, (_, i) => pixels[4 * i + 3] / 255)
     }
     if (colorChanged) colorVersion++
-    // getImageData returns straight sRGB; the aperture filter consumes straight linear RGB.
+    // Snapshots store straight sRGB; the aperture filter consumes straight linear RGB.
     // Transparent pixels have neutral transmission and zero shape weight.
     let colors: Float32Array | undefined
     if (usesColor) {
@@ -154,48 +179,52 @@ export function createDrawingPad(
   const startStroke = (event: PointerEvent) => {
     if (activePointer !== null || !event.isPrimary || event.button !== 0) return
     activePointer = event.pointerId
-    const ink = context.fillStyle
-    const previousInk = previousPixels && snapshotInk.get(previousPixels)
-    strokeInk = typeof ink === 'string' && /^#[a-f\d]{6}$/i.test(ink) && (previousInk === '' || previousInk === ink)
-      ? ink : undefined
     previous = pointFromEvent(event)
+    inkContext.clearRect(0, 0, width, height)
+    inkContext.strokeStyle = inkContext.fillStyle = context.fillStyle
+    inkContext.lineWidth = context.lineWidth
 
     // Keep receiving events when the pointer leaves the canvas.
     canvas.setPointerCapture(event.pointerId)
-    context.beginPath()
-    context.arc(previous.x, previous.y, context.lineWidth / 2, 0, Math.PI * 2)
-    context.fill()
+    for (const brush of brushContexts) {
+      brush.beginPath()
+      brush.arc(previous.x, previous.y, brush.lineWidth / 2, 0, Math.PI * 2)
+      brush.fill()
+    }
   }
 
   const moveStroke = (event: PointerEvent) => {
     if (event.pointerId !== activePointer) return
     const point = pointFromEvent(event)
-    context.beginPath()
-    context.moveTo(previous.x, previous.y)
-    context.lineTo(point.x, point.y)
-    context.stroke()
+    for (const brush of brushContexts) {
+      brush.beginPath()
+      brush.moveTo(previous.x, previous.y)
+      brush.lineTo(point.x, point.y)
+      brush.stroke()
+    }
     previous = point
   }
 
+  const commitStroke = () => {
+    releasePointer()
+    publish(readStroke())
+  }
   const finishStroke = (event: PointerEvent) => {
     if (event.pointerId !== activePointer) return
     if (event.type === 'pointerup') moveStroke(event)
-    releasePointer()
-    publish(true, strokeInk)
+    commitStroke()
   }
 
   const clear = () => {
     releasePointer()
-    context.clearRect(0, 0, canvas.width, canvas.height)
-    publish(true, '')
+    publish(context.createImageData(width, height))
   }
 
   const undo = () => {
     if (activePointer !== null) return
     const snapshot = history.pop()
     if (!snapshot) return
-    context.putImageData(snapshot, 0, 0)
-    publish(false, snapshotInk.get(snapshot))
+    publish(snapshot, false)
   }
 
   const options = { signal: events.signal }
@@ -206,8 +235,7 @@ export function createDrawingPad(
   canvas.addEventListener('lostpointercapture', finishStroke, options)
   if (saved) {
     history.push(...saved.history)
-    context.putImageData(saved.strokes, 0, 0)
-    publish(false, snapshotInk.get(saved.strokes))
+    publish(saved.strokes, false)
   } else clear()
 
   return {
@@ -216,23 +244,25 @@ export function createDrawingPad(
       // A device can be lost with the pen still down. Include the unfinished
       // stroke and let Undo return to the last committed target.
       if (activePointer !== null) {
-        const strokes = context.getImageData(0, 0, width, height)
-        if (strokeInk !== undefined) snapshotInk.set(strokes, strokeInk)
-        return { strokes, history: [...history, previousPixels!].slice(-historyLimit) }
+        const strokes = readStroke()
+        if (strokes.data.some((value, i) => value !== previousPixels!.data[i])) {
+          return { strokes, history: [...history, previousPixels!].slice(-historyLimit) }
+        }
       }
       return { strokes: previousPixels!, history: history.slice() }
     },
     setColor(color: string) {
+      if (activePointer !== null && color !== context.fillStyle) commitStroke()
       context.strokeStyle = context.fillStyle = color
-      if (activePointer !== null && context.fillStyle !== strokeInk) strokeInk = undefined
     },
     setRecolor(enabled: boolean) {
+      if (activePointer !== null && enabled !== (context.globalCompositeOperation === 'source-atop')) commitStroke()
       context.globalCompositeOperation = enabled ? 'source-atop' : 'source-over'
     },
     undo,
     // Brush diameter as a fraction of the shorter side.
     setBrush(fraction: number) {
-      if (fraction > 0) context.lineWidth = Math.min(width, height) * fraction
+      if (fraction > 0) inkContext.lineWidth = context.lineWidth = Math.min(width, height) * fraction
     },
     destroy() {
       events.abort()

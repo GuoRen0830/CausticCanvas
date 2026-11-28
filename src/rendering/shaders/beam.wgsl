@@ -4,24 +4,38 @@ fn insideTarget(pixel: vec2i) -> bool {
   return all(pixel >= vec2i(0)) && all(pixel < vec2i(frame.targetSize));
 }
 
-// Footprints smaller than a screen pixel leave sparkle on surfaces. Average a
-// 5 x 5 neighbourhood, but only across texels that face the same way.
+// Average subpixel footprints on the same receiver. Parallel faces of one
+// object (a stair, for example) can touch in screen space at different depths.
 fn smoothedIrradiance(pixel: vec2i, n: vec3f, objectId: u32) -> vec3f {
+  let depth = textureLoad(sceneDepth, pixel, 0);
+  let step = vec2f(2,-2) / frame.targetSize;
+  let ndc = (vec2f(pixel) + 0.5) * step + vec2f(-1,1);
+  let inv = frame.inverseLocalVP;
+  let hit = inv * vec4f(ndc, depth, 1);
+  let point = hit.xyz / hit.w;
+  let plane = vec4f(n, -dot(n, point));
+  // With raster x, y and depth the homogeneous plane equation is linear.
+  // Compare each neighbour to the tilted plane without unprojecting 25 points.
+  let dx = inv[0] * step.x;
+  let dy = inv[1] * step.y;
+  let planeDelta = vec3f(dot(plane, dx), dot(plane, dy), dot(plane, inv[2]));
+  let wDelta = vec3f(dx.w, dy.w, inv[2].w);
+  let footprint = max(length(dx.xyz - point * dx.w), length(dy.xyz - point * dy.w)) / abs(hit.w);
+  // Allow mild curvature and two depth24 codes of rasterization roundoff.
+  let tolerance = max(1e-6, 0.5 * footprint);
+  let depthError = 1.2e-7 * abs(planeDelta.z);
   var sum = vec3f(0);
   var weights = 0.0;
   for (var y = -2; y <= 2; y++) {
     for (var x = -2; x <= 2; x++) {
       let q = pixel + vec2i(x, y);
       if (!insideTarget(q)) { continue; }
-      var neighborNormal: vec3f;
-      if (objectId != 0u) {
-        let visible = textureLoad(sceneObject, q, 0);
-        if (visible.r != objectId) { continue; }
-        neighborNormal = unpack4x8snorm(visible.g).xyz;
-      } else {
-        if (textureLoad(albedo, q, 0).a < 0.5) { continue; }
-        neighborNormal = decodeNormal(q);
-      }
+      let visible = textureLoad(sceneObject, q, 0);
+      if (visible.r != objectId) { continue; }
+      let delta = vec3f(f32(x), f32(y), textureLoad(sceneDepth, q, 0) - depth);
+      let neighborW = hit.w + dot(wDelta, delta);
+      if (abs(dot(planeDelta, delta)) > tolerance * abs(neighborW) + depthError) { continue; }
+      let neighborNormal = unpack4x8snorm(visible.g).xyz;
       let facing = max(dot(neighborNormal, n), 0.0);
       let w = exp(-0.25 * f32(x * x + y * y)) * facing * facing * facing * facing;
       sum += w * textureLoad(lighting, q, 0).rgb;
@@ -104,14 +118,8 @@ fn surfaceRadiance(pixel: vec2i, surface: vec4f) -> vec3f {
     return emission + pbrRadiance(pixel, base, normalize(n), material.r, material.g, material.a);
   }
   let fill = frame.environmentLight * mix(0.35, 1.0, clamp(0.5 - 0.5 * n.z, 0.0, 1.0));
-  var filterNormal = n;
-  var objectId = 0u;
-  if (isBaseColorView()) {
-    let visible = textureLoad(sceneObject, pixel, 0);
-    filterNormal = normalize(unpack4x8snorm(visible.g).xyz);
-    objectId = visible.r;
-  }
-  let irradiance = smoothedIrradiance(pixel, filterNormal, objectId);
+  let visible = textureLoad(sceneObject, pixel, 0);
+  let irradiance = smoothedIrradiance(pixel, normalize(unpack4x8snorm(visible.g).xyz), visible.r);
   return base * (fill + lampColor * (frame.exposure * irradiance / 3.14159265));
 }
 

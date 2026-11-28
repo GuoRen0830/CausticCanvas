@@ -14,6 +14,7 @@ import source from './shaders/export-source.wgsl?raw'
 import trace from './shaders/export-trace.wgsl?raw'
 import splat from './shaders/export-splat.wgsl?raw'
 import atomic from './shaders/export-atomic.wgsl?raw'
+import receiver from './shaders/export-receiver.wgsl?raw'
 
 const blockFaces = 128
 const facesPerTrace = blockFaces * 256
@@ -78,6 +79,7 @@ export async function createExportTransport(
   const blocks = Math.ceil(count / blockFaces)
   const owned: { destroy(): void }[] = []
   const temporary: GPUBuffer[] = []
+  let receiverIds: GPUTexture | undefined
   function allocate(label: string, size: number, usage: GPUBufferUsageFlags, transient = false) {
     const b = device.createBuffer({ label, size, usage })
     if (transient) temporary.push(b)
@@ -87,7 +89,11 @@ export async function createExportTransport(
   const release = (resources: { destroy(): void }[]) => {
     for (const resource of resources.splice(0)) resource.destroy()
   }
-  const destroy = () => release(owned)
+  const destroy = () => {
+    receiverIds?.destroy()
+    receiverIds = undefined
+    release(owned)
+  }
   device.pushErrorScope('out-of-memory')
   let allocationScopeOpen = true
   try {
@@ -183,6 +189,21 @@ export async function createExportTransport(
     signal.throwIfAborted()
 
     const blend = device.features.has('float32-blendable')
+    // A footprint can light a neighbouring triangle. Save the actual
+    // rasterized receiver for the visibility ray at each export sample.
+    const receiverLayout = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: V, buffer: {} }, storage(1, V),
+      { binding: 2, visibility: F, texture: { sampleType: 'uint' } },
+    ] })
+    const receiverModule = device.createShaderModule({ label: 'Export camera-visible faces', code: hitTypes + '\n' + receiver })
+    const receiverPipeline = await device.createRenderPipelineAsync({
+      label: 'Identify the export G-buffer receiver',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [receiverLayout] }),
+      vertex: { module: receiverModule, entryPoint: 'receiverVertex' },
+      fragment: { module: receiverModule, entryPoint: 'receiverId', targets: [{ format: 'r32uint' }] },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth24plus', depthCompare: 'equal', depthWriteEnabled: false },
+    })
     const sceneLayout = device.createBindGroupLayout({ entries: [
       storage(0, V | F), storage(1, F), storage(2, V),
       ...(!blend ? [storage(3, F, true)] : []),
@@ -194,6 +215,7 @@ export async function createExportTransport(
       { binding: 3, visibility: F, texture: { sampleType: 'unfilterable-float' } },
       { binding: 5, visibility: F, texture: { sampleType: 'uint' } },
       { binding: 6, visibility: F, texture: { sampleType: 'uint' } },
+      { binding: 7, visibility: F, texture: { sampleType: 'uint' } },
     ] })
     const layout = device.createPipelineLayout({ bindGroupLayouts: [frameLayout, fieldLayout, sceneLayout] })
     const native = `@fragment fn exportFragment(input: ExportSplat) -> @location(0) vec4f { return exportRadiance(input); }`
@@ -253,9 +275,29 @@ export async function createExportTransport(
         abort.throwIfAborted()
         const pipeline = await getPipeline(materialLighting)
         const scene = await groupFor(targets.width, targets.height)
+        if (receiverIds?.width !== targets.width || receiverIds.height !== targets.height) {
+          receiverIds?.destroy()
+          receiverIds = device.createTexture({ label: 'Export receiver BVH indices',
+            size: [targets.width, targets.height], format: 'r32uint',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+        }
+        const receivers = receiverIds.createView()
+        const identify = device.createCommandEncoder({ label: 'Export camera-visible faces' })
+        const receiverPass = identify.beginRenderPass({
+          colorAttachments: [{ view: receivers, loadOp: 'clear', storeOp: 'store', clearValue: [0,0,0,0] }],
+          depthStencilAttachment: { view: targets.depth, depthReadOnly: true },
+        })
+        receiverPass.setPipeline(receiverPipeline)
+        receiverPass.setBindGroup(0, device.createBindGroup({ layout: receiverLayout, entries: [
+          buffer(0, frame), buffer(1, triangles), { binding: 2, resource: targets.object },
+        ] }))
+        receiverPass.draw(3, triangles.size / 48)
+        receiverPass.end()
+        device.queue.submit([identify.finish()])
         const frameGroup = device.createBindGroup({ layout: frameLayout, entries: [
           buffer(0, frame), { binding: 1, resource: targets.depth }, { binding: 2, resource: targets.normal },
           { binding: 3, resource: targets.albedo }, { binding: 5, resource: targets.object }, { binding: 6, resource: targets.material },
+          { binding: 7, resource: receivers },
         ] })
         const ranges = visibleRanges(bounds, localVP, count)
         const visibleFaces = ranges.reduce((sum, r) => sum + r.count, 0)

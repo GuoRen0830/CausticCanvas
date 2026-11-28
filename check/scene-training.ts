@@ -26,6 +26,9 @@ export async function checkSceneTraining(device: GPUDevice, report: (line: strin
   }
   panel(-0.15,0.15,0.12,0.62,0)
   panel(0.009,0.082,0.09,0.25,0.55)
+  // A single-sided sheet faces away from the lens in front of the left
+  // half. Both the design mask and the training rays must see through it.
+  panel(-0.01,-0.11,0.10,0.15,0)
   const mesh = { vertices: new Float32Array(vertices), indices: new Uint32Array(indices) }
   const view = buildDesignView(mesh,receiver)
   const depths = new Float32Array(view.samples.buffer)
@@ -71,7 +74,7 @@ export async function checkSceneTraining(device: GPUDevice, report: (line: strin
   try {
     const flat = await evaluate(scene)
     near(flat[20*57+35],1/Math.hypot(1,0.55),2e-5,'Sloped panel irradiance')
-    near(flat[20*57+20],1,2e-5,'Sheet irradiance beyond nominal plane')
+    near(flat[20*57+20],1,2e-5,'Sheet irradiance through a back face beyond nominal plane')
     near(flat[0],0,0,'Background irradiance')
     // Small non-symmetric slopes avoid testing exactly at a visibility switch.
     const original = Float32Array.from({length:count},(_,i) =>

@@ -133,7 +133,27 @@ export async function checkBaseColor(device: GPUDevice, report: (line: string) =
     if (Math.abs(halfway[surfaceOffset] - (pixels[surfaceOffset] + coated[surfaceOffset])/2) > 1) {
       throw Error('A partially wet surface should interpolate its textured roughness.')
     }
-    report('PASS materials: relative paths, sRGB albedo, linear roughness/metallic/AO, HDR emission, tangent normal and geometric plane')
+    // Request the last mip of a non-power-of-two pattern. Its central black
+    // texel and white outer columns also distinguish point sampling from area averaging.
+    const chart = new OffscreenCanvas(5, 3), ctx = chart.getContext('2d')!
+    ctx.fillRect(0, 0, 5, 3)
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, 1, 3)
+    ctx.fillRect(4, 0, 1, 3)
+    ctx.fillRect(1, 0, 3, 1)
+    const oddMap = file('odd.png', await chart.convertToBlob())
+    const lastMip = { sampler: { lodMinClamp: 2, lodMaxClamp: 2 } }
+    const minified = new Map(materials)
+    minified.set('Swatches', { color: [1,1,1], map: oddMap, roughness: 1, roughnessMap: oddMap,
+      sampling: { map: lastMip, roughnessMap: lastMip } })
+    await renderer.replaceMaterials(minified, new AbortController().signal)
+    const distant = await capture('material')
+    const mean = 9/15
+    if (Math.abs(distant[4 * sample] - encode(mean)) > 2 || Math.abs(distant[surfaceOffset] - 255 * mean) > 1) {
+      throw Error('Odd mip should preserve mean albedo/roughness: expected ' + [Math.round(encode(mean)), 255 * mean] +
+        ', got ' + [distant[4 * sample], distant[surfaceOffset]])
+    }
+    report('PASS materials: relative paths, sRGB albedo, linear roughness/metallic/AO, odd-sized mipmaps, HDR emission, tangent normal and geometric plane')
   } finally {
     renderer.destroy()
     read.destroy()

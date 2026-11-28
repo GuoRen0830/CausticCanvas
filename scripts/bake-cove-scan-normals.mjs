@@ -21,7 +21,7 @@ async function readGeometry(id, budget, readPreviewGltf) {
   const document = await response.json()
   // These two scans use one atlas on TEXCOORD_0. Retain all original vertex
   // data and nodes, but do not download images just to bake geometric normals.
-  document.materials = document.materials.map(() => ({}))
+  document.materials = document.materials.map(({ doubleSided }) => ({ doubleSided }))
   const binary = new Map()
   for (const buffer of document.buffers) {
     const file = source.include[buffer.uri]

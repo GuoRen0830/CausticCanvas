@@ -13,7 +13,26 @@ function createMipGenerator(device: GPUDevice, format: MapFormat) {
       return Vertex(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv);
     }
     @fragment fn fs(input: Vertex) -> @location(0) vec4f {
-      return textureSampleLevel(image, linearSampler, input.uv, 0);
+      let src = textureDimensions(image);
+      if (all(((src & vec2u(1)) == vec2u(0)) | (src == vec2u(1)))) {
+        return textureSampleLevel(image, linearSampler, input.uv, 0);
+      }
+      // Each output texel covers up to 3x3 input texels. Express its bounds
+      // in units of 1/dst so shared edges remain exact even on large textures.
+      let dst = max(src / 2u, vec2u(1));
+      let lo = vec2u(input.pos.xy) * src;
+      let hi = lo + src;
+      let first = lo / dst;
+      let last = (hi - vec2u(1)) / dst;
+      var sum = vec4f(0);
+      for (var y = first.y; y <= last.y; y++) {
+        for (var x = first.x; x <= last.x; x++) {
+          let p = vec2u(x, y);
+          let overlap = vec2f(min(hi, (p + vec2u(1)) * dst) - max(lo, p * dst));
+          sum += textureLoad(image, p, 0) * (overlap.x * overlap.y);
+        }
+      }
+      return sum / (f32(src.x) * f32(src.y));
     }` })
   const pipeline = device.createRenderPipeline({ label: 'Material mipmaps', layout: 'auto',
     vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format }] } })

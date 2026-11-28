@@ -677,11 +677,49 @@ input[role='switch']:checked::before {
   display: none;
 }
 
-@media (min-width: 761px) and (max-width: 1040px) {
-  #footnote { right: 24px; bottom: 68px; }
+@media (max-width: 1040px) {
+  #app {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto auto auto;
+    gap: 7px;
+    padding: 0 24px 24px 348px;
+  }
+
+  #footnote,
+  #view-controls {
+    position: relative;
+    inset: auto;
+    grid-column: 1;
+  }
+
+  #footnote {
+    grid-row: 3;
+    max-height: 12dvh;
+    overflow-y: auto;
+    pointer-events: auto;
+  }
+
+  #view-controls {
+    grid-row: 4;
+    justify-self: end;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  #debug-legend {
+    position: static;
+    flex-basis: 100%;
+    max-width: none;
+    text-align: left;
+  }
 }
 
 @media (max-width: 760px) {
+  #app {
+    padding: 0 16px 16px;
+  }
+
   #topbar {
     flex-wrap: wrap;
     gap: 8px;
@@ -707,27 +745,16 @@ input[role='switch']:checked::before {
   }
 
   #design-panel {
-    top: auto;
-    left: 16px;
-    right: 16px;
-    bottom: 76px;
+    position: relative;
+    inset: auto;
+    grid-column: 1;
+    grid-row: 2;
     width: auto;
     max-height: 34dvh;
   }
 
-  #view-controls {
-    right: 16px;
-    bottom: 16px;
-  }
-
   #view-switch button {
     padding-inline: 10px;
-  }
-
-  #footnote {
-    left: 16px;
-    right: 16px;
-    bottom: 54px;
   }
 }
 
@@ -740,9 +767,4 @@ input[role='switch']:checked::before {
 @media (max-width: 560px), (min-width: 761px) and (max-width: 900px) {
   #room-options { flex-direction: column; gap: 0; }
   #room-options label { justify-content: space-between; padding-block: 3px; }
-  #footnote { bottom: 105px; }
-}
-
-@media (max-width: 560px) {
-  #design-panel { bottom: 124px; }
 }

@@ -358,6 +358,16 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     pad?.setRecolor(selected)
   }, events)
   window.addEventListener('resize', () => frameLoop?.requestFrame(), events)
+  // In the stacked layout, a status message or debug legend can move the
+  // drawing panel and change the camera viewport while the window is idle.
+  const layoutObserver = new ResizeObserver(() => {
+    frameLoop?.requestFrame()
+    imageExport.refresh()
+  })
+  for (const block of [topbar, panel, element('footnote', 'footer'), element('view-controls', 'div')]) {
+    layoutObserver.observe(block)
+  }
+  lifetime.signal.addEventListener('abort', () => layoutObserver.disconnect(), { once: true })
 
   function drawSceneFrame(scene: SceneSession, steps: number, mode: BeamView) {
     const ratio = Math.min(window.devicePixelRatio, config.rendering.maxPixelRatio)
@@ -371,14 +381,13 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     }
     const encoder = device.createCommandEncoder()
     const rect = composition()
-    const roomFramed = usesRoomFraming(mode)
-    // Fit Room in the visible rectangle. The projection still maps to the full
+    // Fit every camera in the visible rectangle. The projection still maps to the full
     // canvas, so camera rays and G-buffer depth keep the same pixel coordinates.
-    const viewProjection = camera!.update(roomFramed ? rect.width / rect.height : width / height)
-    viewportTransform[0] = roomFramed ? rect.width / cssWidth : 1
-    viewportTransform[5] = roomFramed ? rect.height / cssHeight : 1
+    const viewProjection = camera!.update(rect.width / rect.height)
+    viewportTransform[0] = rect.width / cssWidth
+    viewportTransform[5] = rect.height / cssHeight
     viewportTransform[12] = rect.left / cssWidth
-    viewportTransform[13] = roomFramed ? 1 - (2 * rect.top + rect.height) / cssHeight : 0
+    viewportTransform[13] = 1 - (2 * rect.top + rect.height) / cssHeight
     mat4.multiply(viewportTransform, viewProjection, viewProjection)
     const done = scene.render(encoder, context.getCurrentTexture(), previewContext!.getCurrentTexture(),
       viewProjection, mode, steps)

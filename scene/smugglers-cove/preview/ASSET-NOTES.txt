@@ -1,5 +1,5 @@
-Source geometry coast_land_rocks_02: 1291146 source triangles reduced to 61270 per copy for the interactive scene.
-Source geometry treasure_chest: 103330 source triangles reduced to 45906 per copy for the interactive scene.
+Source geometry coast_land_rocks_02: 1291146 source triangles reduced to 58664 per copy for the interactive scene.
+Source geometry treasure_chest: 103330 source triangles reduced to 45490 per copy for the interactive scene.
 Source material coast_land_rocks_02: coast_land_rocks_02 / metallic-roughness (coast_land_rocks_02_rough) unavailable.
 Source material coast_land_rocks_02: coast_land_rocks_02 / normal (coast_land_rocks_02_nor_gl) unavailable.
 Source material coast_sand_01: original normal unavailable.

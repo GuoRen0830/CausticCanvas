@@ -149,14 +149,20 @@ export function makeCoveShore(sand: File) {
         const width = 0.009 + random() * 0.020, lean = h * (0.38 + random() * 0.68)
         const batch = grass[Math.floor(random() * grass.length)]
         const base = vertices.length / sceneVertexStride
+        // Smooth the folded triangular section in its local frame, then tilt
+        // the normals with the sweep of the blade and the taper of its edges.
+        const ridge = 0.34, backTilt = -ridge / (1 + Math.hypot(1, ridge))
         for (const t of [0, 0.58]) {
           const bx = x + t * t * lean * dx, bz = z + t * t * lean * dz, by = y + t * h
           const w = width * (1 - 0.45 * t)
-          vertex(bx + dz * w, by, bz - dx * w, dz, 0.16, -dx, 0, t, tuftId)
-          vertex(bx - dz * w, by, bz + dx * w, -dz, 0.16, dx, 1, t, tuftId)
-          vertex(bx + dx * w * 0.34, by, bz + dz * w * 0.34, dx, 0.2, dz, 0.5, t, tuftId)
+          const slope = 2 * t * lean / h, taper = 0.45 * width / h
+          const edgeY = taper - slope * backTilt
+          vertex(bx + dz * w, by, bz - dx * w, dz + backTilt * dx, edgeY, -dx + backTilt * dz, 0, t, tuftId)
+          vertex(bx - dz * w, by, bz + dx * w, -dz + backTilt * dx, edgeY, dx + backTilt * dz, 1, t, tuftId)
+          vertex(bx + dx * w * ridge, by, bz + dz * w * ridge, dx, taper * ridge - slope, dz, 0.5, t, tuftId)
         }
-        const tip = vertex(x + dx * lean, y + h, z + dz * lean, -dx, 0.5, -dz, 0.5, 1, tuftId)
+        const tipSlope = (1 + 0.58) * lean / h
+        const tip = vertex(x + dx * lean, y + h, z + dz * lean, dx * tipSlope, 1, dz * tipSlope, 0.5, 1, tuftId)
         for (let side = 0; side < 3; side++) {
           const a = base + side, b = base + (side + 1) % 3
           batch.push(a, b, a + 3, b, b + 3, a + 3, a + 3, b + 3, tip)

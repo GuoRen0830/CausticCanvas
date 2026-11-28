@@ -7,6 +7,7 @@ import { renderRoomExport } from '../src/rendering/room-export'
 import { createSceneRenderer } from '../src/rendering/scene-renderer'
 import type { SceneGeometry } from '../src/rendering/scene-mesh'
 import { encodeExportPng } from '../src/ui/image-export'
+import { checkGrazingExport } from './grazing-export-check'
 
 // A flat lens supplies parallel rays to a polished planar plate. Seen through
 // an orthographic camera, its direct specular response must be uniform across
@@ -201,4 +202,5 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     const error = await device.popErrorScope()
     if (error) throw Error(error.message)
   }
+  await checkGrazingExport(device, report)
 }

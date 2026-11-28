@@ -47,12 +47,13 @@ export interface PreviewGltfOptions {
   onSimplified?: (sourceTriangles: number, outputTriangles: number) => void
 }
 
-function worldBounds(world: Mat4, min: number[], max: number[]) {
+function worldBounds(world: Mat4, min: number[], max: number[], scale: number) {
   const lower: number[] = [], upper: number[] = []
   for (let axis = 0; axis < 3; axis++) {
     let low = world[12 + axis], high = low
     for (let j = 0; j < 3; j++) {
-      const a = world[4 * j + axis] * min[j], b = world[4 * j + axis] * max[j]
+      const a = world[4 * j + axis] * decodeComponent(min[j], scale)
+      const b = world[4 * j + axis] * decodeComponent(max[j], scale)
       low += Math.min(a, b)
       high += Math.max(a, b)
     }
@@ -143,6 +144,19 @@ const components: Record<number, Int8ArrayConstructor | Uint8ArrayConstructor | 
   5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array,
 }
 const dimensions: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }
+
+// glTF stores accessor bounds in the same raw component type as its buffer.
+function componentScale(attr: PreviewGltfDocument['accessors'][number]) {
+  if (!attr.normalized) return 1
+  const component = components[attr.componentType]
+  if (!component) throw new Error('Invalid glTF accessor layout.')
+  const signed = attr.componentType === 5120 || attr.componentType === 5122
+  return 1 / (2 ** (8 * component.BYTES_PER_ELEMENT - Number(signed)) - 1)
+}
+
+function decodeComponent(value: number, scale: number) {
+  return scale === 1 ? value : Math.max(-1, value * scale)
+}
 
 type GltfSource = URL | string | { document: PreviewGltfDocument; base: URL } | { data: ArrayBuffer; base: URL }
 
@@ -286,12 +300,10 @@ export async function readPreviewGltf(file: GltfSource, signal?: AbortSignal, op
       data = dense
       stride = size
     }
-    const bytes = ArrayType.BYTES_PER_ELEMENT
-    const signed = attr.componentType === 5120 || attr.componentType === 5122
-    const scale = attr.normalized ? 1 / (2 ** (8 * bytes - Number(signed)) - 1) : 1
+    const scale = componentScale(attr)
     return { count: attr.count, get(vertex: number, component = 0) {
       const value = data ? data[vertex * stride + component] : 0
-      return attr.normalized ? Math.max(-1, value * scale) : value
+      return decodeComponent(value, scale)
     } }
   }
 
@@ -422,7 +434,8 @@ export async function readPreviewGltf(file: GltfSource, signal?: AbortSignal, op
         if (!Number.isInteger(vertex) || vertex < 0 || vertex >= position.count) throw new Error('glTF index outside vertex array.')
         source[i] = vertex
       }
-      simplified = clusterPreviewPrimitive(points, source, triangleTarget, preserveSurface)
+      const doubleSided = options.pbr && gltf.materials?.[matId]?.doubleSided
+      simplified = clusterPreviewPrimitive(points, source, triangleTarget, preserveSurface, doubleSided)
     }
     const outside = box ? outsidePlanes(points, box) : undefined
     const remap = normal ? new Int32Array(position.count).fill(-1) : undefined
@@ -535,7 +548,7 @@ export async function readPreviewGltf(file: GltfSource, signal?: AbortSignal, op
       const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
       for (const primitive of mesh.primitives) {
         const position = gltf.accessors[primitive.attributes.POSITION]
-        const bounds = position?.min && position.max ? worldBounds(world, position.min, position.max) : undefined
+        const bounds = position?.min && position.max ? worldBounds(world, position.min, position.max, componentScale(position)) : undefined
         instances.push({ primitive, world, objectId: index + 2, bounds })
         if (bounds) for (let k = 0; k < 3; k++) {
           min[k] = Math.min(min[k], bounds.min[k])

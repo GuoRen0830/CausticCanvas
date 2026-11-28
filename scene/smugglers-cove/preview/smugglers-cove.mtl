@@ -913,24 +913,27 @@ norm -bm 1 textures/normal-17.png
 map_Pr textures/roughness-14.png
 
 newmtl material-107
-Kd 0.142 0.175 0.102
-# caustic-vertex-color 0
-Pr 0.46
+Kd 0.295 0.275 0.217
+# caustic-vertex-color 1
+# caustic-vertex-wetness 0.3 0.24
+Pr 0.9
 map_Kd textures/base-color-3.png
 norm -bm 1 textures/normal-4.png
 map_Pr textures/roughness-4.png
 
 newmtl material-108
-Kd 0.148 0.164 0.138
-# caustic-vertex-color 0
-Pr 0.34
+Kd 0.295 0.275 0.217
+# caustic-vertex-color 1
+# caustic-vertex-wetness 0.3 0.24
+Pr 0.9
 map_Kd textures/base-color-3.png
 norm -bm 1 textures/normal-4.png
 map_Pr textures/roughness-4.png
 
 newmtl material-109
 Kd 0.295 0.275 0.217
-# caustic-vertex-color 0
+# caustic-vertex-color 1
+# caustic-vertex-wetness 0.3 0.24
 Pr 0.9
 map_Kd textures/base-color-3.png
 norm -bm 1 textures/normal-4.png

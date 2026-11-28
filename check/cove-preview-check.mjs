@@ -178,7 +178,33 @@ test('tidal landing seats the pier, reuses cargo maps and provides paintable sce
         }
       }
     }
+    const shelfRegions = mesh.draws.filter(d => /\/(bedrock|wet strata|algal rock)$/.test(d.material))
+    assert.equal(shelfRegions.length,3)
+    const dryRock = materials.get(shelfRegions[0].material)
+    const rockTints = new Set()
+    for (const region of shelfRegions) {
+      const finish = materials.get(region.material)
+      assert.deepEqual(finish.color, dryRock.color)
+      assert.equal(finish.vertexColor,true)
+      assert.deepEqual(finish.vertexWetness,dryRock.vertexWetness)
+      assert.equal(finish.roughness,dryRock.roughness)
+      for (const id of mesh.indices.subarray(region.firstIndex,region.firstIndex+region.indexCount)) {
+        rockTints.add(Math.round(255*mesh.vertices[id*sceneVertexStride+6]))
+      }
+    }
+    assert.ok(rockTints.size > 60, 'Tidal rock uses a continuous dry-to-wet surface across the old per-triangle zones')
     const grass = mesh.draws.find(draw => draw.material.endsWith('/grass-olive'))
+    for (const draw of mesh.draws.filter(d => /\/grass-(olive|sage|straw)$/.test(d.material))) {
+      const p = mesh.vertices
+      for (let i = draw.firstIndex; i < draw.firstIndex + draw.indexCount; i += 3) {
+        const [a,b,c] = mesh.indices.subarray(i,i+3).map(index => index*sceneVertexStride)
+        const x=p[b]-p[a], y=p[b+1]-p[a+1], z=p[b+2]-p[a+2]
+        const u=p[c]-p[a], v=p[c+1]-p[a+1], w=p[c+2]-p[a+2]
+        const dot = (y*w-z*v)*(p[a+3]+p[b+3]+p[c+3]) + (z*u-x*w)*(p[a+4]+p[b+4]+p[c+4]) +
+          (x*v-y*u)*(p[a+5]+p[b+5]+p[c+5])
+        assert.ok(dot > 0, 'The shading normal must point out of each folded grass face')
+      }
+    }
     const shell = mesh.draws.find(draw => draw.material.endsWith('/limpet shell'))
     for (const [draw, stem] of [[grass, 'grass'], [shell, 'shell']]) {
       assert.equal(draw.hasUV, true)
