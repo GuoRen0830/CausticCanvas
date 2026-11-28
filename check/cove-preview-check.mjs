@@ -115,12 +115,35 @@ test('tidal landing seats the pier, reuses cargo maps and provides paintable sce
       ['pilot signal cream', 'sailcloth'], ['fish market terracotta','fired-clay'],
       ['fish market fired clay','fired-clay'], ['fish market madder','linen'],
       ['tarred seine','rope'], ['ochre sea star','sea-star'], ['acorn barnacle','shell'],
+      ['fish eye','glass'],
     ]) {
       const draw = mesh.draws.find(part => part.material.endsWith('/' + name))
       assert.ok(draw?.hasUV && draw.indexCount > 0, 'Missing textured mesh for ' + name)
       const material = materials.get(draw.material)
       assert.equal(material.normalMap?.name, family + '-normal.png')
       assert.equal(material.roughnessMap?.name, family + '-roughness.png')
+    }
+    for (const [name,family] of [['verdigris','patinated-copper'],['lens brass','weathered-brass'],
+      ['wrought iron','forged-iron'],['zinc flashing','rolled-zinc']]) {
+      const draw = mesh.draws.find(part => part.hasUV && part.material.endsWith('/'+name))
+      const finish = materials.get(draw?.material)
+      assert.equal(finish?.map?.name, family+'-color.png')
+      assert.equal(finish.normalMap?.name, family+'-normal.png')
+      assert.equal(finish.metallicRoughnessMap?.name, family+'-mr.png')
+    }
+    // Hull planks, fish and striped floats keep their smooth body normals.
+    for (const name of ['vermilion buoy paint','fish market mackerel','lugger lapstrake','faded teal paint']) {
+      const draw = mesh.draws.find(part => part.material.endsWith('/'+name))
+      let roundedFaces=0
+      for (let i=draw.firstIndex;i<draw.firstIndex+draw.indexCount;i+=3) {
+        const normals = Array.from(mesh.indices.subarray(i,i+3), id => {
+          const off = id*sceneVertexStride+3
+          return mesh.vertices.subarray(off,off+3)
+        })
+        for (const n of normals) assert.ok(Math.abs(Math.hypot(...n)-1)<1e-4)
+        if (normals.slice(1).some(n => n.some((v,k) => Math.abs(v-normals[0][k]) > 0.005))) roundedFaces++
+      }
+      assert.ok(roundedFaces > 100, 'Expected continuous shading across the curved body of '+name)
     }
     const sand = [...materials.entries()].find(([id]) => id.endsWith('/dry'))[1]
     assert.deepEqual([sand.normalMap.name, sand.roughnessMap.name, sand.occlusionMap.name], ['normal.png','rough.png','ao.png'])
@@ -155,7 +178,33 @@ test('tidal landing seats the pier, reuses cargo maps and provides paintable sce
         }
       }
     }
+    const shelfRegions = mesh.draws.filter(d => /\/(bedrock|wet strata|algal rock)$/.test(d.material))
+    assert.equal(shelfRegions.length,3)
+    const dryRock = materials.get(shelfRegions[0].material)
+    const rockTints = new Set()
+    for (const region of shelfRegions) {
+      const finish = materials.get(region.material)
+      assert.deepEqual(finish.color, dryRock.color)
+      assert.equal(finish.vertexColor,true)
+      assert.deepEqual(finish.vertexWetness,dryRock.vertexWetness)
+      assert.equal(finish.roughness,dryRock.roughness)
+      for (const id of mesh.indices.subarray(region.firstIndex,region.firstIndex+region.indexCount)) {
+        rockTints.add(Math.round(255*mesh.vertices[id*sceneVertexStride+6]))
+      }
+    }
+    assert.ok(rockTints.size > 60, 'Tidal rock uses a continuous dry-to-wet surface across the old per-triangle zones')
     const grass = mesh.draws.find(draw => draw.material.endsWith('/grass-olive'))
+    for (const draw of mesh.draws.filter(d => /\/grass-(olive|sage|straw)$/.test(d.material))) {
+      const p = mesh.vertices
+      for (let i = draw.firstIndex; i < draw.firstIndex + draw.indexCount; i += 3) {
+        const [a,b,c] = mesh.indices.subarray(i,i+3).map(index => index*sceneVertexStride)
+        const x=p[b]-p[a], y=p[b+1]-p[a+1], z=p[b+2]-p[a+2]
+        const u=p[c]-p[a], v=p[c+1]-p[a+1], w=p[c+2]-p[a+2]
+        const dot = (y*w-z*v)*(p[a+3]+p[b+3]+p[c+3]) + (z*u-x*w)*(p[a+4]+p[b+4]+p[c+4]) +
+          (x*v-y*u)*(p[a+5]+p[b+5]+p[c+5])
+        assert.ok(dot > 0, 'The shading normal must point out of each folded grass face')
+      }
+    }
     const shell = mesh.draws.find(draw => draw.material.endsWith('/limpet shell'))
     for (const [draw, stem] of [[grass, 'grass'], [shell, 'shell']]) {
       assert.equal(draw.hasUV, true)

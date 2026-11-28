@@ -35,7 +35,7 @@ function openBoundaryCells(points: Float32Array, source: Uint32Array) {
 
 // Vertex clustering for a source primitive that has no authored LOD small
 // enough for the preview. Collapse positions first; keep attribute seams split.
-export function clusterPreviewPrimitive(points: Float32Array, source: Uint32Array, budget: number, preserveBoundary = false) {
+export function clusterPreviewPrimitive(points: Float32Array, source: Uint32Array, budget: number, preserveBoundary = false, doubleSided = false) {
   const vertexCount = points.length / 3
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (const v of source) {
@@ -121,6 +121,37 @@ export function clusterPreviewPrimitive(points: Float32Array, source: Uint32Arra
       const v = source[offset + j], previous = positionForCell.get(cells[v])
       if (previous === undefined || distances[v] < distances[previous]) positionForCell.set(cells[v], v)
     }
+  }
+  // Neighboring folds of a scan can flatten onto the same three positions
+  // with opposite winding. Both sides render on a double-sided material. If
+  // the collapse turned a face inside out, keep the better aligned surface.
+  if (doubleSided) {
+    const byFace = new Map<string, number>(), discard = new Set<number>()
+    function faceNormal(a: number, b: number, c: number) {
+      const x = points[b] - points[a], y = points[b+1] - points[a+1], z = points[b+2] - points[a+2]
+      const u = points[c] - points[a], v = points[c+1] - points[a+1], w = points[c+2] - points[a+2]
+      // Only the sign of their dot product is needed.
+      return [y*w - z*v, z*u - x*w, x*v - y*u]
+    }
+    function alignment(offset: number) {
+      const a = source[offset], b = source[offset + 1], c = source[offset + 2]
+      const representative = (v: number) => 3 * positionForCell.get(cells[v])!
+      const original = faceNormal(3*a, 3*b, 3*c)
+      const collapsed = faceNormal(representative(a), representative(b), representative(c))
+      return original[0]*collapsed[0] + original[1]*collapsed[1] + original[2]*collapsed[2]
+    }
+    for (const offset of survivors) {
+      const corners = [cells[source[offset]], cells[source[offset+1]], cells[source[offset+2]]]
+      const key = corners.sort((a,b) => a-b).join('/')
+      const previous = byFace.get(key)
+      if (previous === undefined) { byFace.set(key, offset); continue }
+      const priorAlignment = alignment(previous), currentAlignment = alignment(offset)
+      if (priorAlignment < 0 && currentAlignment > 0) discard.add(previous)
+      if (currentAlignment < 0 && priorAlignment > 0) discard.add(offset)
+    }
+    let write = 0
+    for (const offset of survivors) if (!discard.has(offset)) survivors[write++] = offset
+    survivors.length = write
   }
   const result = new Uint32Array(survivors.length * 3)
   for (let t = 0; t < survivors.length; t++) for (let j = 0; j < 3; j++) {

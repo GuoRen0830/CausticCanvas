@@ -1,4 +1,5 @@
 override materialLighting: bool = true;
+@group(0) @binding(7) var visibleReceiver: texture_2d<u32>;
 
 struct ExportSplat {
   @builtin(position) position: vec4f,
@@ -11,6 +12,12 @@ struct ExportSplat {
   @location(6) @interpolate(flat) directionAndTinyArea: vec4f,
   @location(7) @interpolate(flat) fluxDensity: vec3f,
   @location(8) @interpolate(flat) receiver: vec2u,
+  @location(9) @interpolate(flat) receiverOriginAndMapped: vec4f,
+  @location(10) @interpolate(flat) baryU: vec3f,
+  @location(11) @interpolate(flat) baryV: vec3f,
+  @location(12) @interpolate(flat) sourceOrigin: vec3f,
+  @location(13) @interpolate(flat) sourceU: vec3f,
+  @location(14) @interpolate(flat) sourceV: vec3f,
 }
 
 @vertex
@@ -26,11 +33,11 @@ fn exportVertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) ins
   if (hitId == 0u) { return out; }
 
   let ray = beams[face];
-  let parent = sourcePatch(face, 4u);
-  let area = perpendicularArea(parent, ray.xyz);
-  if (!(area > 0.0)) { return out; }
-  var source = parent;
-  if (!merged) { source = sourcePatch(face, child); }
+  let parent = parentSource(face);
+  let corners = exportCorners(face, ray.xyz);
+  let part = select(child, 4u, merged);
+  let source = subdividePatch(parent, part);
+  let direction = patchDirection(corners, part);
   var transmission = vec3f(1);
   if (hasApertureColor()) {
     let center = (source[0] + source[1] + source[2]) / 3.0;
@@ -38,22 +45,38 @@ fn exportVertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) ins
     transmission = textureLoad(apertureFilter, texel, 0).rgb;
     if (all(transmission <= vec3f(0))) { return out; }
   }
-  // Equal-area children each carry one quarter of the parent flux. Dividing
-  // parent flux by parent area already gives their common perpendicular density.
-  out.fluxDensity = transmission * (ray.w / area);
   let tri = triangles[hitId - 1u];
-  let n = receivingNormal(tri, ray.xyz);
-  let incidence = -dot(n, ray.xyz);
+  let n = receivingNormal(tri, direction);
+  let incidence = -dot(n, direction);
   if (!(incidence > 1e-7)) { return out; }
+  let footprint = projectPatch(parent, corners, part, direction, tri, n);
+  if (footprint.mapped != 0u) {
+    // Incoming watts per unit receiver area, independent of the lens motion's
+    // local magnification. Convert to directional density at the shading point.
+    out.fluxDensity = transmission * (ray.w * select(0.25, 1.0, merged) / footprint.area);
+    let u = footprint.points[1]-footprint.points[0];
+    let v = footprint.points[2]-footprint.points[0];
+    let orientedArea = cross(u,v);
+    let inverseArea = orientedArea / dot(orientedArea, orientedArea);
+    out.baryU = cross(v, inverseArea);
+    out.baryV = cross(inverseArea, u);
+    out.receiverOriginAndMapped = vec4f(footprint.points[0], 1);
+    out.sourceOrigin = source[0];
+    out.sourceU = source[1]-source[0];
+    out.sourceV = source[2]-source[0];
+  } else {
+    let area = perpendicularArea(parent, direction);
+    if (!(area > 0.0)) { return out; }
+    out.fluxDensity = transmission * (ray.w / area);
+  }
   out.receiver = vec2u(tri.objectId, hitId - 1u);
   out.hitPlane = vec4f(n, -dot(n, tri.a));
   let sourceNormal = normalize(cross(parent[1]-parent[0], parent[2]-parent[0]));
   out.sourcePlane = vec4f(sourceNormal, -dot(sourceNormal, parent[0]));
-  out.directionAndTinyArea = vec4f(ray.xyz, 0.0);
+  out.directionAndTinyArea = vec4f(direction, 0.0);
   var projected: array<vec4f, 3>;
   for (var i = 0u; i < 3u; i++) {
-    let t = dot(n, source[i] - tri.a) / incidence;
-    projected[i] = frame.localVP * vec4f(source[i] + t * ray.xyz, 1.0);
+    projected[i] = frame.localVP * vec4f(footprint.points[i], 1.0);
   }
 
   // Clip before dividing by w, including beams seen from inside their volume.
@@ -138,7 +161,7 @@ fn shadowed(p: vec3f, l: vec3f, distanceToLens: f32, receiver: u32) -> bool {
     if (!intersectsNode(node, p, l, limit)) { id = node.escape; continue; }
     for (var j = node.first; j < node.first + node.count; j++) {
       if (j == receiver) { continue; }
-      let t = triangleDistance(triangles[j], p, axes);
+      let t = triangleDistance(triangles[j], p, axes, true);
       if (t > bias && t < limit) { return true; }
     }
     id++;
@@ -146,10 +169,26 @@ fn shadowed(p: vec3f, l: vec3f, distanceToLens: f32, receiver: u32) -> bool {
   return false;
 }
 
+// Intersect the camera ray with the rasterized triangle's plane, relative to
+// a vertex on that plane. Using the two screen coordinates avoids inverting
+// quantized camera depth when the near plane is close or the view is grazing.
+fn pointOnReceiver(ndc: vec2f, tri: Triangle, n: vec3f, fallback: vec3f) -> vec3f {
+  let m = frame.localVP;
+  let w = vec3f(m[0].w, m[1].w, m[2].w);
+  let x = vec3f(m[0].x, m[1].x, m[2].x) - ndc.x * w;
+  let y = vec3f(m[0].y, m[1].y, m[2].y) - ndc.y * w;
+  let yn = cross(y,n);
+  let det = dot(x,yn);
+  if (abs(det) <= 1e-7 * length(cross(x,y))) { return fallback; }
+  let a = m * vec4f(tri.a,1);
+  let rhs = ndc * a.w - a.xy;
+  return tri.a + (rhs.x * yn + rhs.y * cross(n,x)) / det;
+}
+
 fn directBrdf(base: vec3f, n: vec3f, l: vec3f, v: vec3f, roughness: f32, metallic: f32) -> vec3f {
   let nv = clamp(dot(n, v), 0.0, 1.0);
   let nl = clamp(dot(n, l), 0.0, 1.0);
-  if (nv <= 0.0 || nl <= 0.0) { return vec3f(0); }
+  if (nl <= 0.0) { return vec3f(0); }
   let h = normalize(l + v);
   let nh = clamp(dot(n, h), 0.0, 1.0);
   let vh = clamp(dot(v, h), 0.0, 1.0);
@@ -165,17 +204,28 @@ fn directBrdf(base: vec3f, n: vec3f, l: vec3f, v: vec3f, roughness: f32, metalli
   let lambdaL = nv * sqrt(nl*nl*(1.0-a2) + a2);
   let visibility = 0.5 / max(lambdaV + lambdaL, 1e-10);
   let diffuse = (1.0-metallic) * (vec3f(1)-fresnel) * base / 3.14159265;
-  return nl * (diffuse + fresnel * distribution * visibility);
+  return nl * (diffuse + fresnel * distribution * visibility * specularViewWeight(nv));
+}
+
+fn onReceiverPlane(point: vec3f, plane: vec4f) -> bool {
+  let scale = dot(abs(point),abs(plane.xyz)) + abs(plane.w);
+  return abs(dot(point,plane.xyz) + plane.w) <= max(1e-7, 8.0 * 1.192093e-7 * scale);
 }
 
 fn exportRadiance(input: ExportSplat) -> vec4f {
   let pixel = vec2i(input.position.xy);
   let visible = textureLoad(sceneObject, pixel, 0);
-  if (visible.r != input.receiver.x) { discard; }
-  let ng = normalize(unpack4x8snorm(visible.g).xyz);
-  let l = -input.directionAndTinyArea.xyz;
-  let ngl = dot(ng,l);
-  if (!(dot(ng,input.hitPlane.xyz) >= 0.85 && ngl > 0.0)) { discard; }
+  if (visible.r == 0u) { discard; }
+  let actual = textureLoad(visibleReceiver, pixel, 0).r;
+  if (visible.r != input.receiver.x) {
+    // One continuous receiver may be authored as multiple objects. Let the
+    // footprint cross their boundary only if the visible face shares its plane.
+    if (actual == 0u) { discard; }
+    let tri = triangles[actual - 1u];
+    if (!(onReceiverPlane(tri.a, input.hitPlane) && onReceiverPlane(tri.b, input.hitPlane) &&
+          onReceiverPlane(tri.c, input.hitPlane))) { discard; }
+  }
+  var ng = normalize(unpack4x8snorm(visible.g).xyz);
   let covered = coveredSample(input);
   if (!(covered.z > 0.0)) { discard; }
 
@@ -183,11 +233,10 @@ fn exportRadiance(input: ExportSplat) -> vec4f {
   let pixelToNdc = vec2f(2,-2) / frame.targetSize;
   let ndc = input.position.xy * pixelToNdc + vec2f(-1,1);
   let h = inverse * vec4f(ndc, textureLoad(sceneDepth, pixel, 0), 1.0);
-  let p = h.xyz/h.w;
+  let depthPoint = h.xyz/h.w;
   let hx = h + inverse[0] * pixelToNdc.x;
   let hy = h + inverse[1] * pixelToNdc.y;
-  let pixelMeters = max(length(hx.xyz/hx.w-p), length(hy.xyz/hy.w-p));
-  if (abs(dot(input.hitPlane, vec4f(p,1))) > 2e-5 + 0.25 * pixelMeters) { discard; }
+  let pixelMeters = max(length(hx.xyz/hx.w-depthPoint), length(hy.xyz/hy.w-depthPoint));
 
   // Intersect the ray through the coverage centroid with the G-buffer
   // surface's tangent plane. This works for off-axis and orthographic tiles.
@@ -199,11 +248,41 @@ fn exportRadiance(input: ExportSplat) -> vec4f {
   let hc = h + delta.x * inverse[0] + delta.y * inverse[1];
   let q = hc.xyz / hc.w;
   let nv = dot(ng, v);
-  var samplePoint = p;
-  if (abs(nv) > 1e-5) { samplePoint = q + v * (dot(ng,p-q) / nv); }
-  let distanceToLens = -dot(input.sourcePlane, vec4f(samplePoint,1)) / dot(input.sourcePlane.xyz,l);
+  var samplePoint = depthPoint;
+  if (abs(nv) > 1e-5) { samplePoint = q + v * (dot(ng,depthPoint-q) / nv); }
+  var receiver = input.receiver.y;
+  if (actual != 0u) {
+    receiver = actual - 1u;
+    let tri = triangles[receiver];
+    let geometric = normalize(cross(tri.b-tri.a, tri.c-tri.a));
+    ng = select(geometric, -geometric, dot(geometric,ng) < 0.0);
+    samplePoint = pointOnReceiver(sampleNdc, tri, ng, samplePoint);
+  }
+  if (dot(ng,input.hitPlane.xyz) < 0.85) { discard; }
+  if (receiver != input.receiver.y || actual == 0u) {
+    if (abs(dot(input.hitPlane, vec4f(samplePoint,1))) > 2e-5 + 0.25 * pixelMeters) { discard; }
+  }
+  var l = -input.directionAndTinyArea.xyz;
+  var distanceToLens: f32;
+  var fluxDensity = input.fluxDensity;
+  if (input.receiverOriginAndMapped.w > 0.0) {
+    let deltaP = samplePoint - input.receiverOriginAndMapped.xyz;
+    let atLens = input.sourceOrigin + input.sourceU*dot(input.baryU, deltaP) +
+      input.sourceV*dot(input.baryV, deltaP);
+    let segment = atLens - samplePoint;
+    distanceToLens = length(segment);
+    if (!(distanceToLens > 0.0)) { discard; }
+    l = segment / distanceToLens;
+    let cosine = dot(input.hitPlane.xyz, l);
+    if (!(cosine > 1e-7)) { discard; }
+    fluxDensity /= cosine;
+  } else {
+    distanceToLens = -dot(input.sourcePlane, vec4f(samplePoint,1)) / dot(input.sourcePlane.xyz,l);
+  }
+  let ngl = dot(ng,l);
+  if (!(ngl > 0.0)) { discard; }
   if (!(distanceToLens > 0.0)) { discard; }
-  if (shadowed(samplePoint, l, distanceToLens, input.receiver.y)) { discard; }
+  if (shadowed(samplePoint, l, distanceToLens, receiver)) { discard; }
 
   let base = litBaseColor(textureLoad(albedo, pixel, 0).rgb, materialLighting);
   let physical = unpack4x8unorm(textureLoad(sceneMaterial, pixel, 0).r);
@@ -212,5 +291,5 @@ fn exportRadiance(input: ExportSplat) -> vec4f {
     let n = normalize((textureLoad(normalAndFloor, pixel, 0).xyz * 255.0 - 128.0) / 127.0);
     response = directBrdf(base, n, l, v, physical.r, physical.g);
   }
-  return vec4f(covered.z * input.fluxDensity * vec3f(1.0,0.97,0.92) * response, 0.0);
+  return vec4f(covered.z * fluxDensity * vec3f(1.0,0.97,0.92) * response, 0.0);
 }

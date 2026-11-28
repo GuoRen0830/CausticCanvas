@@ -55,8 +55,12 @@ body {
   cursor: grab;
 }
 
-#gpu-canvas.is-orbiting {
+#gpu-canvas.is-navigating {
   cursor: grabbing;
+}
+
+#gpu-canvas:focus-visible {
+  outline-offset: -2px;
 }
 
 #topbar {
@@ -142,6 +146,11 @@ button {
 .export-field {
   color: var(--ink-soft);
   font-size: 13px;
+}
+
+.export-field:has(input[role='switch']) {
+  margin-top: 12px;
+  cursor: pointer;
 }
 
 #export-size {
@@ -528,12 +537,13 @@ h3 {
   color: var(--ink);
 }
 
-#room-options:disabled label {
+#room-options:disabled label,
+.export-field:has(input:disabled) {
   opacity: 0.45;
   cursor: default;
 }
 
-#room-options input {
+input[role='switch'] {
   appearance: none;
   position: relative;
   flex: none;
@@ -546,7 +556,7 @@ h3 {
   cursor: inherit;
 }
 
-#room-options input::before {
+input[role='switch']::before {
   content: '';
   position: absolute;
   inset: 2px auto 2px 2px;
@@ -555,23 +565,23 @@ h3 {
   background: var(--ink-soft);
 }
 
-#room-options input:checked {
+input[role='switch']:checked {
   border-color: var(--ink);
   background: var(--ink);
 }
 
-#room-options input:checked::before {
+input[role='switch']:checked::before {
   transform: translateX(12px);
   background: var(--panel);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  #room-options input::before { transition: transform 0.15s ease; }
+  input[role='switch']::before { transition: transform 0.15s ease; }
 }
 
 @media (forced-colors: active) {
-  #room-options input { appearance: auto; }
-  #room-options input::before { content: none; }
+  input[role='switch'] { appearance: auto; }
+  input[role='switch']::before { content: none; }
 }
 
 #beam-view {
@@ -600,7 +610,7 @@ h3 {
 #footnote {
   position: absolute;
   left: 348px;
-  right: 414px;
+  right: 568px;
   bottom: 28px;
   display: flex;
   flex-wrap: wrap;
@@ -639,8 +649,7 @@ h3 {
   cursor: wait;
 }
 
-/* Kept in the DOM for main.ts, but not shown. */
-#camera-help,
+/* The scene picker shows the credit in its tooltip. */
 #scene-credit {
   display: none !important;
 }
@@ -668,11 +677,49 @@ h3 {
   display: none;
 }
 
-@media (min-width: 761px) and (max-width: 900px) {
-  #footnote { right: 24px; bottom: 68px; }
+@media (max-width: 1040px) {
+  #app {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto auto auto;
+    gap: 7px;
+    padding: 0 24px 24px 348px;
+  }
+
+  #footnote,
+  #view-controls {
+    position: relative;
+    inset: auto;
+    grid-column: 1;
+  }
+
+  #footnote {
+    grid-row: 3;
+    max-height: 12dvh;
+    overflow-y: auto;
+    pointer-events: auto;
+  }
+
+  #view-controls {
+    grid-row: 4;
+    justify-self: end;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  #debug-legend {
+    position: static;
+    flex-basis: 100%;
+    max-width: none;
+    text-align: left;
+  }
 }
 
 @media (max-width: 760px) {
+  #app {
+    padding: 0 16px 16px;
+  }
+
   #topbar {
     flex-wrap: wrap;
     gap: 8px;
@@ -698,31 +745,16 @@ h3 {
   }
 
   #design-panel {
-    top: auto;
-    left: 16px;
-    right: 16px;
-    bottom: 76px;
+    position: relative;
+    inset: auto;
+    grid-column: 1;
+    grid-row: 2;
     width: auto;
     max-height: 34dvh;
   }
 
-  #view-controls {
-    right: 16px;
-    bottom: 16px;
-  }
-
   #view-switch button {
     padding-inline: 10px;
-  }
-
-  #footnote {
-    left: 16px;
-    right: 16px;
-    bottom: 54px;
-  }
-
-  #camera-help {
-    display: none;
   }
 }
 
@@ -732,9 +764,7 @@ h3 {
   #recolor { padding-inline: 4px; }
 }
 
-@media (max-width: 400px) {
+@media (max-width: 560px), (min-width: 761px) and (max-width: 900px) {
   #room-options { flex-direction: column; gap: 0; }
   #room-options label { justify-content: space-between; padding-block: 3px; }
-  #design-panel { bottom: 96px; }
-  #footnote { bottom: 76px; }
 }

@@ -58,9 +58,9 @@ export async function checkColorLight(device: GPUDevice, report: (line: string) 
     const result = forward.encode(initial, input)
     device.queue.submit([initial.finish()])
     const values = new Float32Array(width * height).fill(1)
-    for (const revision of [0, 1]) {
+    const channels = [[0, 2], [1, 1], [2, 0]]
+    for (const [revision, [left, right]] of channels.entries()) {
       const colors = new Float32Array(3 * values.length)
-      const left = revision === 0 ? 0 : 2, right = 2 - left
       for (let i = 0; i < values.length; i++) colors[3 * i + (i % width < 44 ? left : right)] = 1
       const target = { width, height, version: 1, colorVersion: revision + 1, values, colors }
       const encoder = device.createCommandEncoder()
@@ -92,7 +92,7 @@ export async function checkColorLight(device: GPUDevice, report: (line: string) 
     const moved = await read(encoder)
     expectColor(moved, 24, 2, 'Moved blue beam')
     expectColor(moved, 37, 0, 'Moved red beam')
-    report('PASS chromatic caustics: first-hit filter, color-only recolor, RGB Result and Room, and fixed-filter beam motion')
+    report('PASS chromatic caustics: single and mixed pigments in Result and Room, color-only recolor, and fixed-filter beam motion')
   } finally {
     scene.destroy()
     room.destroy()

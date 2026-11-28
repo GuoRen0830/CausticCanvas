@@ -1,5 +1,5 @@
 import type { ForwardResult, LensState, TargetImage } from '../contracts'
-import { workgroupGrid } from '../gpu/dispatch'
+import { createComputeBatches } from '../gpu/compute-batches'
 import type { DesignView } from './design-view'
 import optics from './optics.wgsl?raw'
 import sceneOptics from './scene-optics.wgsl?raw'
@@ -27,7 +27,7 @@ export function createApertureColor(device: GPUDevice) {
   const compute = (entryPoint: string) => device.createComputePipeline({
     label: entryPoint, layout: 'auto', compute: { module, entryPoint },
   })
-  const forward = compute('colorForward'), resolve = compute('resolveColor')
+  const forward = compute('colorForward'), resolve = compute('resolveColor'), singleTint = compute('resolveSingleTint')
 
   function targets(design: DesignView, lens: Readonly<LensState>) {
     const { width, height } = design
@@ -53,35 +53,37 @@ export function createApertureColor(device: GPUDevice) {
     let lastTarget: TargetImage | undefined
     let version = -1
     let colorVersion: number | undefined
-    let fallback: GPUColor = [1, 1, 1, 1]
+    let coloring = { fallback: [1, 1, 1, 1] as GPUColor, uniform: true }
 
     function uploadTarget(target: TargetImage) {
-      if (target === lastTarget && target.version === version && target.colorVersion === colorVersion) return fallback
+      if (target === lastTarget && target.version === version && target.colorVersion === colorVersion) return coloring
       if (target.width !== width || target.height !== height || target.values.length !== pixelCount ||
           (target.colors && target.colors.length !== pixelCount * 3)) {
         throw new Error('Brush color and coverage must match the scene design view.')
       }
       const packed = new Float32Array((pixelCount + 1) * 4)
       const total = [0, 0, 0]
-      let area = 0
+      let area = 0, first = -1, uniform = true
       for (let i = 0; i < pixelCount; i++) {
         const coverage = target.values[i], weight = coverage * design.surfaceAreas[i]
+        if (coverage > 0 && first < 0) first = i
         packed[4 * i + 3] = coverage
         for (let c = 0; c < 3; c++) {
           const channel = target.colors?.[3 * i + c] ?? 1
           packed[4 * i + c] = channel
           total[c] += channel * weight
+          if (coverage > 0 && channel !== packed[4 * first + c]) uniform = false
         }
         area += weight
       }
       const mean = total.map(sum => area > 0 ? sum / area : 1)
-      fallback = [mean[0], mean[1], mean[2], 1]
+      coloring = { fallback: [mean[0], mean[1], mean[2], 1], uniform: uniform && area > 0 }
       packed.set([...mean, 1], 4 * pixelCount)
       device.queue.writeBuffer(paint, 0, packed)
       lastTarget = target
       version = target.version
       colorVersion = target.colorVersion
-      return fallback
+      return coloring
     }
 
     return { design, view, coverage, surface, sums, paint, resolveGroup, uploadTarget,
@@ -124,12 +126,31 @@ export function createApertureColor(device: GPUDevice) {
     return zero
   }
   let canvas: ReturnType<typeof targets> | undefined
+  const ranges = new Map<number, ReturnType<typeof createComputeBatches>>()
+  const rangeBuffers: GPUBuffer[] = []
   return {
     update(encoder: GPUCommandEncoder, result: ForwardResult, target: TargetImage, design: DesignView) {
       if (!result.firstHits || result.firstHits.mesh !== design.mesh) throw new Error('Color transport requires matching scene first hits.')
       const { lens, buffer } = result.beams
       if (!canvas || canvas.design !== design) { canvas?.destroy(); canvas = targets(design, lens) }
-      const clearValue = canvas.uploadTarget(target)
+      const { fallback: clearValue, uniform } = canvas.uploadTarget(target)
+      if (uniform && result.caustic.kind === 'buffer') {
+        // Every transmitting aperture sample has the same tint. Factor it out
+        // of the sum and reuse the irradiance already evaluated by the solver.
+        const clear = encoder.beginRenderPass({ label: 'Uniform entrance tint', colorAttachments: [{
+          view: canvas.view.filter, clearValue, loadOp: 'clear', storeOp: 'store',
+        }] })
+        clear.end()
+        const pass = encoder.beginComputePass({ label: 'Tint the scalar design irradiance' })
+        pass.setPipeline(singleTint)
+        pass.setBindGroup(0, device.createBindGroup({ layout: singleTint.getBindGroupLayout(0), entries: [
+          bufferEntry(3, result.caustic.buffer), { binding: 14, resource: canvas.view.filter },
+          { binding: 15, resource: canvas.view.image },
+        ] }))
+        pass.dispatchWorkgroups(Math.ceil(design.width / 8), Math.ceil(design.height / 8))
+        pass.end()
+        return canvas.view
+      }
       const geometry = [bufferEntry(0, parameters(result)), bufferEntry(1, lens.heightBuffer), bufferEntry(2, buffer),
         bufferEntry(8, result.firstHits.triangles), bufferEntry(10, result.firstHits.buffer),
         bufferEntry(11, canvas.surface), bufferEntry(12, offsetsOf(lens))]
@@ -141,7 +162,10 @@ export function createApertureColor(device: GPUDevice) {
           loadOp: 'clear', storeOp: 'discard' }] })
       filterPass.setPipeline(calibrate)
       filterPass.setBindGroup(0, filterGroup)
-      filterPass.draw(3, faceCount)
+      const facesPerDraw = 262144
+      for (let first = 0; first < faceCount; first += facesPerDraw) {
+        filterPass.draw(3, Math.min(facesPerDraw, faceCount - first), 0, first)
+      }
       filterPass.end()
 
       encoder.clearBuffer(canvas.sums)
@@ -150,7 +174,16 @@ export function createApertureColor(device: GPUDevice) {
       const pass = encoder.beginComputePass({ label: 'Forward RGB irradiance on visible design surfaces' })
       pass.setPipeline(forward)
       pass.setBindGroup(0, rgbGroup)
-      pass.dispatchWorkgroups(...workgroupGrid(Math.ceil(faceCount / 64), device.limits.maxComputeWorkgroupsPerDimension))
+      let batches = ranges.get(faceCount)
+      if (!batches) {
+        batches = createComputeBatches(device, faceCount, (label, size, usage) => {
+          const buffer = device.createBuffer({ label, size, usage })
+          rangeBuffers.push(buffer)
+          return buffer
+        })
+        ranges.set(faceCount, batches)
+      }
+      batches.dispatch(pass, forward, faceCount)
       pass.setPipeline(resolve)
       pass.setBindGroup(0, canvas.resolveGroup)
       pass.dispatchWorkgroups(Math.ceil(design.width / 8), Math.ceil(design.height / 8))
@@ -161,6 +194,7 @@ export function createApertureColor(device: GPUDevice) {
       canvas?.destroy()
       for (const buffer of uniforms.values()) buffer.destroy()
       for (const buffer of zeroOffsets.values()) buffer.destroy()
+      for (const buffer of rangeBuffers) buffer.destroy()
     },
   }
 }

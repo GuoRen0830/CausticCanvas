@@ -40,7 +40,8 @@ export function createBeamRenderer(
   const frame = createBeamFrame(device, opticalToWorld, 'Beam frame')
   const { uniform, localVP, inverseLocalVP } = frame
   const module = device.createShaderModule({
-    label: 'Scene beam rendering', code: [viewConstants, apertureUV, commonShader, roomRadiance, coverageShader, beamShader, roomCompositeShader, hitTypes, splatShader].join('\n'),
+    label: 'Scene beam rendering', code: [viewConstants, apertureUV, commonShader, roomRadiance, coverageShader, beamShader,
+      roomCompositeShader, hitTypes, splatShader].join('\n'),
   })
   // WebGPU still requires the binding when the white-light path skips the lookup.
   const emptyFilter = device.createTexture({
@@ -63,7 +64,6 @@ export function createBeamRenderer(
   }
   const splatFrame = frameLayout([
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-    { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint' } },
   ])
   const hitLayout = device.createBindGroupLayout({ entries: [0, 3].map(binding => ({
@@ -74,9 +74,9 @@ export function createBeamRenderer(
   const add: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'add' }
   // Dense subpixel footprints can contribute hundreds of small terms per pixel.
   const screenFormat = device.features.has('float32-blendable') ? 'rgba32float' : 'rgba16float'
+  const splatLayout = device.createPipelineLayout({ bindGroupLayouts: [splatFrame, fieldLayout, hitLayout] })
   const splat = device.createRenderPipeline({
-    label: 'Local first-hit footprints',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [splatFrame, fieldLayout, hitLayout] }),
+    label: 'Local first-hit footprints', layout: splatLayout,
     vertex: { module, entryPoint: 'splatVS' },
     fragment: { module, entryPoint: 'splatFS', targets: [{ format: screenFormat, blend: { color: add, alpha: add } }] },
     primitive: { topology: 'triangle-strip' },
@@ -125,7 +125,7 @@ export function createBeamRenderer(
     const objectView = object.createView(), materialView = material.createView()
     const normalEntry = { binding: 2, resource: normalView }
     const splatGroup = device.createBindGroup({ layout: splatFrame, entries: [
-      uniformEntry, { binding: 1, resource: depthView }, normalEntry, { binding: 5, resource: objectView },
+      uniformEntry, { binding: 1, resource: depthView }, { binding: 5, resource: objectView },
     ] })
     const compositeGroup = device.createBindGroup({
       layout: compositeLayout,
@@ -191,6 +191,7 @@ export function createBeamRenderer(
       const lens = field.lens
       const count = 2 * (lens.columns - 1) * (lens.rows - 1)
       const offsets = offsetsFor(lens)
+      const needsLight = mode === 'lit' || mode === 'candidates' || mode === 'irradiance'
       if (!boundField || boundField.heights !== lens.heightBuffer || boundField.beams !== field.buffer ||
           boundField.offsets !== offsets) {
         boundField = {
@@ -225,13 +226,18 @@ export function createBeamRenderer(
         previousHits = hits
       }
       // G-buffer views do not need to rasterize millions of beam footprints.
-      if (mode === 'lit' || mode === 'candidates' || mode === 'irradiance') {
+      if (needsLight) {
         const pass = encoder.beginRenderPass({ label: 'Splat first hits', colorAttachments: [clear(targets.lightView)] })
         pass.setPipeline(splat)
         pass.setBindGroup(0, targets.splatGroup)
         pass.setBindGroup(1, boundField.group)
         pass.setBindGroup(2, hitGroup)
-        pass.draw(4, count)
+        // Keep individual D3D draws short even for a 4096² lens. All batches
+        // add to the same light target and keep the original global face IDs.
+        const facesPerDraw = 65536
+        for (let first = 0; first < count; first += facesPerDraw) {
+          pass.draw(4, Math.min(facesPerDraw, count - first), 0, first)
+        }
         pass.end()
       }
 

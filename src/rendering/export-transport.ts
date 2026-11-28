@@ -1,5 +1,10 @@
 import type { Mat4 } from 'wgpu-matrix'
 import type { TriangleBeamField } from '../contracts'
+import type { ProjectionMode } from './room-export'
+import { createCornerProjection } from './corner-projection'
+import cornerRay from './shaders/corner-ray.wgsl?raw'
+import cornerRead from './shaders/corner-projection-read.wgsl?raw'
+import cornerSource from './shaders/export-corners.wgsl?raw'
 import apertureUV from './shaders/aperture-uv.wgsl?raw'
 import common from './shaders/beam-common.wgsl?raw'
 import hitTypes from './shaders/scene-hit.wgsl?raw'
@@ -9,6 +14,7 @@ import source from './shaders/export-source.wgsl?raw'
 import trace from './shaders/export-trace.wgsl?raw'
 import splat from './shaders/export-splat.wgsl?raw'
 import atomic from './shaders/export-atomic.wgsl?raw'
+import receiver from './shaders/export-receiver.wgsl?raw'
 
 const blockFaces = 128
 const facesPerTrace = blockFaces * 256
@@ -65,23 +71,29 @@ function buffer(binding: number, resource: GPUBuffer): GPUBindGroupEntry {
 export async function createExportTransport(
   device: GPUDevice, field: TriangleBeamField, triangles: GPUBuffer, nodes: GPUBuffer,
   colorFilter: GPUTextureView | undefined, signal: AbortSignal, progress?: (fraction: number) => void,
+  options?: { projectionMode: ProjectionMode; relativeIOR: number },
 ) {
   signal.throwIfAborted()
   const { lens } = field
   const count = 2 * (lens.columns - 1) * (lens.rows - 1)
   const blocks = Math.ceil(count / blockFaces)
-  const owned: (GPUBuffer | GPUTexture)[] = []
+  const owned: { destroy(): void }[] = []
   const temporary: GPUBuffer[] = []
+  let receiverIds: GPUTexture | undefined
   function allocate(label: string, size: number, usage: GPUBufferUsageFlags, transient = false) {
     const b = device.createBuffer({ label, size, usage })
     if (transient) temporary.push(b)
     else owned.push(b)
     return b
   }
-  const release = (resources: (GPUBuffer | GPUTexture)[]) => {
+  const release = (resources: { destroy(): void }[]) => {
     for (const resource of resources.splice(0)) resource.destroy()
   }
-  const destroy = () => release(owned)
+  const destroy = () => {
+    receiverIds?.destroy()
+    receiverIds = undefined
+    release(owned)
+  }
   device.pushErrorScope('out-of-memory')
   let allocationScopeOpen = true
   try {
@@ -97,6 +109,16 @@ export async function createExportTransport(
     const lensParams = allocate('Export tracing lens', 176, uniform, true)
     const batch = allocate('Export tracing batch', 16, uniform, true)
     const offsets = lens.offsetBuffer ?? allocate('Zero export lens offsets', lens.columns * lens.rows * 8, S)
+    let cornerView: GPUTextureView | undefined
+    if (options?.projectionMode === 'continuous') {
+      const corners = createCornerProjection(device)
+      owned.push(corners)
+      const encoder = device.createCommandEncoder({ label: 'Export shared corner directions and receivers' })
+      cornerView = corners.encode(encoder, field, offsets, options.relativeIOR, triangles, nodes)
+      device.queue.submit([encoder.finish()])
+      await device.queue.onSubmittedWorkDone()
+      signal.throwIfAborted()
+    }
     let filter = colorFilter
     if (!filter) {
       const texture = device.createTexture({ label: 'Unused export filter', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -117,11 +139,15 @@ export async function createExportTransport(
     const fieldLayout = device.createBindGroupLayout({ entries: [
       storage(0, C | V), storage(1, C | V), storage(2, C | V),
       { binding: 5, visibility: C | V, texture: { sampleType: 'unfilterable-float' } },
+      ...(cornerView ? [{ binding: 6, visibility: C | V, texture: { sampleType: 'uint' as const } }] : []),
     ] })
     const fieldGroup = device.createBindGroup({ layout: fieldLayout, entries: [
       buffer(0, lens.heightBuffer), buffer(1, field.buffer), buffer(2, offsets), { binding: 5, resource: filter },
+      ...(cornerView ? [{ binding: 6, resource: cornerView }] : []),
     ] })
-    const sharedCode = [apertureUV, common, hitTypes, geometry, query, source].join('\n')
+    const selection = cornerView ? [cornerRay, cornerRead, cornerSource].join('\n') :
+      'fn exportCorners(face:u32, d:vec3f) -> ExportCorners { return parallelCorners(d); }'
+    const sharedCode = [apertureUV, common, hitTypes, geometry, query, source, selection].join('\n')
     const traceLayout = device.createBindGroupLayout({ entries: [
       storage(0, C), storage(1, C), storage(2, C, true), storage(3, C, true),
       { binding: 4, visibility: C, buffer: { type: 'uniform' } },
@@ -163,6 +189,21 @@ export async function createExportTransport(
     signal.throwIfAborted()
 
     const blend = device.features.has('float32-blendable')
+    // A footprint can light a neighbouring triangle. Save the actual
+    // rasterized receiver for the visibility ray at each export sample.
+    const receiverLayout = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: V, buffer: {} }, storage(1, V),
+      { binding: 2, visibility: F, texture: { sampleType: 'uint' } },
+    ] })
+    const receiverModule = device.createShaderModule({ label: 'Export camera-visible faces', code: hitTypes + '\n' + receiver })
+    const receiverPipeline = await device.createRenderPipelineAsync({
+      label: 'Identify the export G-buffer receiver',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [receiverLayout] }),
+      vertex: { module: receiverModule, entryPoint: 'receiverVertex' },
+      fragment: { module: receiverModule, entryPoint: 'receiverId', targets: [{ format: 'r32uint' }] },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth24plus', depthCompare: 'equal', depthWriteEnabled: false },
+    })
     const sceneLayout = device.createBindGroupLayout({ entries: [
       storage(0, V | F), storage(1, F), storage(2, V),
       ...(!blend ? [storage(3, F, true)] : []),
@@ -174,6 +215,7 @@ export async function createExportTransport(
       { binding: 3, visibility: F, texture: { sampleType: 'unfilterable-float' } },
       { binding: 5, visibility: F, texture: { sampleType: 'uint' } },
       { binding: 6, visibility: F, texture: { sampleType: 'uint' } },
+      { binding: 7, visibility: F, texture: { sampleType: 'uint' } },
     ] })
     const layout = device.createPipelineLayout({ bindGroupLayouts: [frameLayout, fieldLayout, sceneLayout] })
     const native = `@fragment fn exportFragment(input: ExportSplat) -> @location(0) vec4f { return exportRadiance(input); }`
@@ -225,7 +267,7 @@ export async function createExportTransport(
       return result
     }
     return {
-      format, offsets, destroy,
+      format, offsets, cornerView, destroy,
       async render(
         frame: GPUBuffer, targets: TileTargets, localVP: Mat4, materialLighting: boolean,
         abort: AbortSignal, onProgress?: (fraction: number) => void,
@@ -233,9 +275,29 @@ export async function createExportTransport(
         abort.throwIfAborted()
         const pipeline = await getPipeline(materialLighting)
         const scene = await groupFor(targets.width, targets.height)
+        if (receiverIds?.width !== targets.width || receiverIds.height !== targets.height) {
+          receiverIds?.destroy()
+          receiverIds = device.createTexture({ label: 'Export receiver BVH indices',
+            size: [targets.width, targets.height], format: 'r32uint',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+        }
+        const receivers = receiverIds.createView()
+        const identify = device.createCommandEncoder({ label: 'Export camera-visible faces' })
+        const receiverPass = identify.beginRenderPass({
+          colorAttachments: [{ view: receivers, loadOp: 'clear', storeOp: 'store', clearValue: [0,0,0,0] }],
+          depthStencilAttachment: { view: targets.depth, depthReadOnly: true },
+        })
+        receiverPass.setPipeline(receiverPipeline)
+        receiverPass.setBindGroup(0, device.createBindGroup({ layout: receiverLayout, entries: [
+          buffer(0, frame), buffer(1, triangles), { binding: 2, resource: targets.object },
+        ] }))
+        receiverPass.draw(3, triangles.size / 48)
+        receiverPass.end()
+        device.queue.submit([identify.finish()])
         const frameGroup = device.createBindGroup({ layout: frameLayout, entries: [
           buffer(0, frame), { binding: 1, resource: targets.depth }, { binding: 2, resource: targets.normal },
           { binding: 3, resource: targets.albedo }, { binding: 5, resource: targets.object }, { binding: 6, resource: targets.material },
+          { binding: 7, resource: receivers },
         ] })
         const ranges = visibleRanges(bounds, localVP, count)
         const visibleFaces = ranges.reduce((sum, r) => sum + r.count, 0)

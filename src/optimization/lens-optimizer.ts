@@ -1,4 +1,5 @@
 import { workgroupGrid } from '../gpu/dispatch'
+import { createComputeBatches } from '../gpu/compute-batches'
 import { config } from '../config'
 import type {
   CausticImage,
@@ -348,6 +349,7 @@ export async function createLensOptimizer(
       ],
     })
 
+    const vertexBatches = createComputeBatches(device, vertexCount, createBuffer)
     const module = device.createShaderModule({ label: 'Optimizer shader', code: shaderSource })
     const pipeline = (entryPoint: string, layouts: GPUBindGroupLayout[]) =>
       device.createComputePipelineAsync({
@@ -385,17 +387,12 @@ export async function createLensOptimizer(
       pipeline('filterResidualY', [lossLayout]),
       pipeline('filterGradientY', [lossLayout]),
       pipeline('filterGradientX', [lossLayout]),
-      pipeline('smoothGradientX', [updateLayout]),
-      pipeline('smoothGradientY', [updateLayout]),
-      pipeline('computeCurvature', [updateLayout]),
-      pipeline('addRegularization', [updateLayout]),
-      pipeline('adamUpdate', [updateLayout]),
-      pipeline('adamStep', [updateLayout]),
-      pipeline('smoothUpdateX', [updateLayout]),
-      pipeline('applySmoothUpdateY', [updateLayout]),
+      ...['smoothGradientX', 'smoothGradientY', 'computeCurvature', 'addRegularization',
+        'adamUpdate', 'adamStep', 'smoothUpdateX', 'applySmoothUpdateY']
+        .map(entryPoint => pipeline(entryPoint, [updateLayout, vertexBatches.layout])),
       pipeline('advanceStep', [updateLayout]),
       ...['tangentialGradient', 'blurOffsetGradientX', 'blurOffsetGradientY', 'offsetCurvature', 'proposeOffsets',
-        'acceptOffsets', 'commitOffsets'].map(entryPoint => pipeline(entryPoint, [motionLayout])),
+        'acceptOffsets', 'commitOffsets'].map(entryPoint => pipeline(entryPoint, [motionLayout, vertexBatches.layout])),
     ])
 
     const lossBindings = device.createBindGroup({
@@ -717,34 +714,27 @@ export async function createLensOptimizer(
 
         const updatePass = encoder.beginComputePass({ label: 'Optimizer update', timestampWrites: options.timestamps?.('update') })
         updatePass.setBindGroup(0, updateBindings)
-        if (settings.gradientSmoothingSigma > 0) {
-          updatePass.setPipeline(smoothGradientX)
-          updatePass.dispatchWorkgroups(...vertexGrid)
-          updatePass.setPipeline(smoothGradientY)
-          updatePass.dispatchWorkgroups(...vertexGrid)
+        function updateVertices(stage: GPUComputePipeline) {
+          updatePass.setPipeline(stage)
+          vertexBatches.dispatch(updatePass, stage, vertexCount)
         }
-        updatePass.setPipeline(computeCurvature)
-        updatePass.dispatchWorkgroups(...vertexGrid)
-        updatePass.setPipeline(addRegularization)
-        updatePass.dispatchWorkgroups(...vertexGrid)
+        if (settings.gradientSmoothingSigma > 0) {
+          updateVertices(smoothGradientX)
+          updateVertices(smoothGradientY)
+        }
+        updateVertices(computeCurvature)
+        updateVertices(addRegularization)
         if (settings.updateSmoothingSigma > 0) {
-          for (const stage of [adamStep, smoothUpdateX, applySmoothUpdateY]) {
-            updatePass.setPipeline(stage)
-            updatePass.dispatchWorkgroups(...vertexGrid)
-          }
+          for (const stage of [adamStep, smoothUpdateX, applySmoothUpdateY]) updateVertices(stage)
         } else {
-          updatePass.setPipeline(adamUpdate)
-          updatePass.dispatchWorkgroups(...vertexGrid)
+          updateVertices(adamUpdate)
         }
         if (motion) {
           updatePass.setBindGroup(0, motionBindings)
           const stages = [offsetCurvature, proposeOffsets, acceptOffsets, commitOffsets]
           if (settings.xySmoothingSigma > 0) stages.unshift(blurOffsetGradientX, blurOffsetGradientY)
           stages.unshift(tangentialGradient)
-          for (const stage of stages) {
-            updatePass.setPipeline(stage)
-            updatePass.dispatchWorkgroups(...vertexGrid)
-          }
+          for (const stage of stages) updateVertices(stage)
           updatePass.setBindGroup(0, updateBindings)
           offsetsZero = false
         }

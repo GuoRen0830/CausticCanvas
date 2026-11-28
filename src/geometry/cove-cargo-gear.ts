@@ -1,6 +1,7 @@
 import { HarborMesh, quayLevel } from './cove-quayside'
 import { fish } from './cove-catch'
 import { shoreHeight } from './cove-shore'
+import { curvedPanel } from './cove-surface-patch'
 
 type Point = [number, number, number]
 type WheelPlane = (horizontal: number, vertical: number, axial: number) => Point
@@ -10,19 +11,24 @@ const diff = (a: Point, b: Point): Point => [a[0]-b[0], a[1]-b[1], a[2]-b[2]]
 // A hollow rim has real sidewalls. The openings between the spokes remain
 // visible from either bank and are also open to the optical solver.
 function rim(mesh: HarborMesh, material: string, plane: WheelPlane, outer: number, inner: number,
-  thickness: number, sides = 16) {
-  const point = (angle: number, radius: number, axial: number) =>
-    plane(radius*Math.cos(angle), radius*Math.sin(angle), axial)
+  thickness: number, sides = 32) {
+  const half=thickness/2, bevel=Math.min((outer-inner)*0.18,thickness*0.12,0.004)
+  const section = [[inner+bevel,-half],[outer-bevel,-half],[outer,-half+bevel],
+    [outer,half-bevel],[outer-bevel,half],[inner+bevel,half],[inner,half-bevel],[inner,-half+bevel]]
+  // The rolled edges of the iron tyres and sheaves form narrow highlights.
+  // Unroll each band in its wheel's own frame, across both sides of the cart.
+  const center=plane(0,0,0)
   for (let i = 0; i < sides; i++) {
-    const a = tau*i/sides, b = tau*(i+1)/sides, half = thickness/2
-    const radial = diff(point((a+b)/2, 1, 0), plane(0,0,0))
-    mesh.face(material, [point(a,outer,-half),point(b,outer,-half),point(b,outer,half),point(a,outer,half)], radial)
-    mesh.face(material, [point(a,inner,half),point(b,inner,half),point(b,inner,-half),point(a,inner,-half)],
-      [-radial[0],-radial[1],-radial[2]])
-    for (const side of [-1,1]) {
-      const z = side*half
-      mesh.face(material, [point(a,inner,z),point(a,outer,z),point(b,outer,z),point(b,inner,z)],
-        diff(plane(0,0,side),plane(0,0,0)))
+    const middle=tau*(i+0.5)/sides
+    let distance=0
+    for (let j=0; j<section.length; j++) {
+      const [r,z]=section[j], next=section[(j+1)%section.length], dr=next[0]-r, dz=next[1]-z
+      const band=(u:number,v:number) => plane((r+v*dr)*Math.cos(tau*u),(r+v*dr)*Math.sin(tau*u),z+v*dz)
+      const outward=diff(plane(dz*Math.cos(middle),dz*Math.sin(middle),-dr),center)
+      const width=Math.hypot(dr,dz)
+      curvedPanel(mesh,material,band,i/sides,(i+1)/sides,0,1,outward,
+        (u,v)=>[u*tau*outer,1.34*(distance+v*width)])
+      distance+=width
     }
   }
 }
@@ -34,7 +40,7 @@ function spokedWheel(mesh: HarborMesh, plane: WheelPlane, radius: number, spokes
     const angle = tau*i/spokes, x = radius*Math.cos(angle), y = radius*Math.sin(angle)
     mesh.beam('sawn cedar',plane(0.13*x,0.13*y,0),plane(0.91*x,0.91*y,0),0.024,0.025)
   }
-  rim(mesh,'wrought iron',plane,0.19*radius,0.045*radius,0.082,10)
+  rim(mesh,'wrought iron',plane,0.19*radius,0.045*radius,0.082,20)
 }
 
 function cargoCrane(mesh: HarborMesh, deckY: number) {
@@ -59,7 +65,7 @@ function cargoCrane(mesh: HarborMesh, deckY: number) {
     mesh.beam('hemp rope',p(0,1.515,side*0.058),p(1.67,1.30,side*0.065),0.018,0.018)
   }
   const tip = (u: number,h: number,v: number) => p(1.83+u,1.35+h,v)
-  rim(mesh,'wrought iron',tip,0.103,0.018,0.071,16)
+  rim(mesh,'wrought iron',tip,0.103,0.018,0.071,28)
   mesh.beam('weathered zinc',tip(0,0,-0.115),tip(0,0,0.115),0.036,0.036)
 
   // Hand cranks wind the lifting line onto a drum at a distinct axle height.
@@ -73,8 +79,8 @@ function cargoCrane(mesh: HarborMesh, deckY: number) {
     rim(mesh,'wrought iron',(u,h,v)=>drum(u,h,v+side*0.132),0.126,0.026,0.024)
   }
   let rope = drum(-0.105,0,-0.098)
-  for (let j = 1; j <= 40; j++) {
-    const angle = Math.PI + tau*j/8, next = drum(0.105*Math.cos(angle),0.105*Math.sin(angle),-0.098+0.193*j/40)
+  for (let j = 1; j <= 80; j++) {
+    const angle = Math.PI + tau*j/16, next = drum(0.105*Math.cos(angle),0.105*Math.sin(angle),-0.098+0.193*j/80)
     mesh.beam('hemp rope',rope,next,0.018,0.018)
     rope = next
   }

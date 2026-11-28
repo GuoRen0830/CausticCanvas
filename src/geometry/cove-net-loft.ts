@@ -1,6 +1,5 @@
 import { HarborMesh, harborSailcloth } from './cove-quayside'
 import { makeBellLoftRoof } from './cove-bell-loft'
-import { sceneVertexStride } from '../rendering/scene-mesh'
 
 type Point = [number, number, number]
 const floats = [[-1.002,0.885,0.123],[-0.757,0.901,0.088],[-0.525,0.904,0.113]]
@@ -45,10 +44,14 @@ function dressFloatBench(loft: HarborMesh) {
   loft.box('harbor blue', -0.768,0.439,1.035,0.85,0.034,0.023)
   for (const [x,z,r] of floats) {
     const y = benchTop + 0.91*r
-    const latitudes = [-0.91,-0.63,-0.27,0.15,0.52,0.83,0.94]
+    const bottom = Math.asin(-0.91), shoulder = Math.asin(0.94)
+    const latitudes = Array.from({length:15}, (_,i) => Math.sin(bottom+(shoulder-bottom)*i/14))
     const radius = (v: number) => r*Math.sqrt(1-v*v)
-    loft.column('lamp glass', x,z,latitudes.map(v => [y+r*v,radius(v)]), 12)
-    loft.column('lamp glass', x,z,[[y+0.94*r,0.28*r],[y+1.08*r,0.25*r]], 10)
+    const profile = latitudes.map((v): [number,number] => [y+r*v,radius(v)])
+    // The drawn neck and the rounded sealing lip continue the blown bulb as a single shell.
+    profile.push([y+0.965*r,0.285*r],[y+1.024*r,0.246*r],[y+1.041*r,0.272*r],
+      [y+1.064*r,0.272*r],[y+1.08*r,0.25*r])
+    loft.column('lamp glass',x,z,profile,28,'smooth')
     // Four strands cross the equator under the glass lip, like the carrying net of a fishing float.
     for (let strand = 0; strand < 4; strand++) {
       const onNet = (lat: number): Point => {
@@ -247,18 +250,5 @@ export function makeCoveNetLoft() {
   result.materials.set('cream band', {color:[0.89,0.78,0.54],map:result.materials.get('sawn cedar')!.map,roughness:0.49})
   result.materials.set('lamp glass', {color:[0.105,0.52,0.425],roughness:0.16})
   result.materials.set('lens brass', {color:[0.78,0.59,0.28],metallic:0.95,roughness:0.27})
-  // Only smooth the blown bulbs. Their flattened bases, sealed necks and fittings keep a crisp rim.
-  const {vertices,indices,draws} = result.mesh
-  const glass = draws!.find(draw => draw.material === 'lamp glass')!
-  const glassVertices = new Set(indices.subarray(glass.firstIndex,glass.firstIndex+glass.indexCount))
-  for (const vertex of glassVertices) {
-    const i = vertex*sceneVertexStride, x = vertices[i], y = vertices[i+1], z = vertices[i+2]
-    if (Math.abs(vertices[i+4]) > 0.999 || Math.abs(vertices[i+4]) < 0.001) continue
-    const [cx,cz,r] = floats.find(([fx,fz,fr]) => Math.hypot(x-fx,z-fz) <= fr+0.00001)!
-    const dx = x-cx, dy = y-benchTop-0.91*r, dz = z-cz
-    if (dy >= 0.94*r-1e-6 && Math.hypot(dx,dz) < 0.30*r) continue
-    const len = Math.hypot(dx,dy,dz)
-    vertices.set([dx/len,dy/len,dz/len],i+3)
-  }
   return result
 }

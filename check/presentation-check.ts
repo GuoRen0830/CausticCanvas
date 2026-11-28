@@ -9,6 +9,7 @@ import { buildSceneGeometry } from '../src/rendering/scene-mesh'
 import { createSceneRenderer } from '../src/rendering/scene-renderer'
 import { checkBeamVolume } from './beam-volume-check'
 import { checkBeamShafts } from './beam-shafts-check'
+import { checkPreviewReceivers } from './preview-receiver-check'
 import plate from './fixtures/base-color/plate.obj?raw'
 
 // Pixel readback verifies the presentation controls affect the intended views
@@ -94,6 +95,11 @@ export async function checkPresentation(device: GPUDevice, report: (line: string
         throw new Error(`Empty ${mode} preview.`)
       }
     }
+
+    // Room reprojects the same face rays when the camera orbits.
+    const faceIrradiance = await render('irradiance')
+    await render('lit', 0, side)
+    if (!equal(faceIrradiance, await render('irradiance'))) throw Error('Orbiting changed irradiance at the original camera pose.')
 
     // Draw the same optical plate at two roughnesses and two camera angles.
     // The shear pivots around the plate's depth, keeping its projected pixels fixed.
@@ -196,6 +202,7 @@ export async function checkPresentation(device: GPUDevice, report: (line: string
     report('PASS presentation: shared prism and light paths toggle, debug isolation, environment fill and unchanged optical buffers')
     await checkBeamVolume(device, result, report)
     await checkBeamShafts(device, report)
+    await checkPreviewReceivers(device, report)
   } finally {
     beams.destroy(); scene.destroy(); forward.destroy()
     output.destroy(); staging.destroy(); lens.heightBuffer.destroy()

@@ -1,4 +1,5 @@
 import { sceneVertexStride, type SceneMaterial, type SceneDraw, type SceneMesh } from '../rendering/scene-mesh'
+import { surfacePatch } from './cove-surface-patch'
 
 type Point = [number, number, number]
 type UV = [number, number]
@@ -48,13 +49,14 @@ export function makeCoveSkiff(planks?: SceneMaterial) {
   const defaultUV: UV[] = [[0,0], [1,0], [1,1], [0,1]]
   // Orient each face from its physical side. BVH picking and top-light baking
   // use the polygon winding independently of its shading normal.
-  function quad(mat: string, corners: Point[], outward: Point, texcoords: UV[] = defaultUV) {
+  function quad(mat: string, corners: Point[], outward: Point, texcoords: UV[] = defaultUV, normals?: Point[]) {
     const [a, b, c, d] = corners
     const normal = unit(cross(sub(c,a), sub(d,b)))
     const flip = dot(normal, outward) < 0
     const sign = flip ? -1 : 1, start = vertices.length / sceneVertexStride
+    const faceNormal: Point = [sign*normal[0], sign*normal[1], sign*normal[2]]
     for (let i = 0; i < 4; i++) {
-      vertices.push(...corners[i], sign*normal[0], sign*normal[1], sign*normal[2], 1,1,1,0,2)
+      vertices.push(...corners[i], ...(normals?.[i] ?? faceNormal), 1,1,1,0,2)
       uvs.push(...texcoords[i])
     }
     let batch = groups.get(mat)
@@ -72,7 +74,7 @@ export function makeCoveSkiff(planks?: SceneMaterial) {
     const x = width * (0.145 + 0.855*height**0.57)
     return [side*Math.max(0.002, x + offset*Math.min(1,width / 0.2)), keelY + height*(rimY-keelY), (t-0.5)*length]
   }
-  const segments = 20, bands = 5
+  const segments = 40, bands = 5, plankCuts = 2
   const stripUV = (z0: number, z1: number, h: number): UV[] =>
     [[z0/1.5,h], [z1/1.5,h], [z1/1.5,h+0.22], [z0/1.5,h+0.22]]
   for (let i = 0; i < segments; i++) {
@@ -82,17 +84,31 @@ export function makeCoveSkiff(planks?: SceneMaterial) {
         const h0 = row/bands, h1 = (row+1)/bands
         const outside = row%2 ? 'deep teal paint' : 'faded teal paint'
         const lip = row ? 0.012 : 0
-        const outer = [hull(t,h0,side,lip),hull(end,h0,side,lip),hull(end,h1,side),hull(t,h1,side)]
-        const inner = [hull(t,h0,side,-0.026),hull(end,h0,side,-0.026),hull(end,h1,side,-0.026),hull(t,h1,side,-0.026)]
-        const tex = stripUV(outer[0][2], outer[1][2], row*0.29)
-        quad(outside, outer, [side,0,0], tex)
-        quad(row%2 ? 'interior oak' : 'interior cedar', inner, [-side,0.5,0], tex)
-        if (row) quad('plank edges', [hull(t,h0,side),hull(end,h0,side),outer[1],outer[0]], down)
+        for (const inner of [false,true]) {
+          const mat = inner ? (row%2 ? 'interior oak' : 'interior cedar') : outside
+          const normal: Point = [inner ? -side : side,0,0]
+          const board = (u:number,v:number) => hull(u,h0+(h1-h0)*v,side,inner ? -.026 : lip*(1-v))
+          for (let j=0; j<plankCuts; j++) {
+            const patch = surfacePatch(board,t,end,j/plankCuts,(j+1)/plankCuts,normal,
+              (p,_,v) => [p[2]/1.5,row*.29+v*.22],[0,1,0,1])
+            quad(mat,patch.points,normal,patch.uvs,patch.normals)
+          }
+        }
+        if (row) quad('plank edges', [hull(t,h0,side),hull(end,h0,side),hull(end,h0,side,lip),hull(t,h0,side,lip)], down)
       }
-      const a = hull(t,1,side,0.014), b = hull(end,1,side,0.014)
-      quad('varnished trim', [a,b,hull(end,1,side,-0.033),hull(t,1,side,-0.033)], up)
-      const aLow: Point = [a[0], a[1]-0.022, a[2]], bLow: Point = [b[0],b[1]-0.022,b[2]]
-      quad('cream band', [a,b,bLow,aLow], [side,0,0])
+      // Rolled edges on the gunwale catch a continuous glancing highlight.
+      const gunwale = [[-.033,-.005],[-.029,0],[.009,0],[.016,-.005],[.017,-.022]]
+      for (let j=1; j<gunwale.length; j++) {
+        const [x0,y0]=gunwale[j-1], [x1,y1]=gunwale[j]
+        const rim = (u:number,v:number) => {
+          const p=hull(u,1,side,x0+(x1-x0)*v)
+          p[1] += y0+(y1-y0)*v
+          return p
+        }
+        const normal: Point = [side*(y0-y1),x1-x0,0]
+        const patch=surfacePatch(rim,t,end,0,1,normal,(p,_,v)=>[p[2]/1.5,j*.033+v*.033],[0,1,0,1])
+        quad(j===4 ? 'cream band' : 'varnished trim',patch.points,normal,patch.uvs,patch.normals)
+      }
     }
     quad('plank edges', [hull(t,0,-1),hull(end,0,-1),hull(end,0,1),hull(t,0,1)], down)
     quad('interior cedar', [hull(t,0.10,-1,-0.028),hull(end,0.10,-1,-0.028),
@@ -100,9 +116,13 @@ export function makeCoveSkiff(planks?: SceneMaterial) {
   }
   for (const t of [0,1]) {
     const direction = 2*t-1
-    for (let row = 0; row < bands; row++) {
-      const lo = row/bands, hi = (row+1)/bands
-      quad('deep teal paint', [hull(t,lo,-1),hull(t,lo,1),hull(t,hi,1),hull(t,hi,-1)], [0,0,direction])
+    for (let row = 0; row < bands*plankCuts; row++) {
+      const lo = row/(bands*plankCuts), hi = (row+1)/(bands*plankCuts)
+      const band = Math.floor(row/plankCuts), fraction = row%plankCuts/plankCuts
+      const lip = band ? .012 : 0
+      const lower = lip*(1-fraction), upper = lip*(1-fraction-1/plankCuts)
+      const points = [hull(t,lo,-1,lower),hull(t,lo,1,lower),hull(t,hi,1,upper),hull(t,hi,-1,upper)]
+      quad('deep teal paint',points,[0,0,direction],points.map(([x,y]) => [x/1.5,y+band*.29]))
       const inside = t - direction*0.004
       quad('interior oak', [hull(inside,lo,-1,-0.026),hull(inside,lo,1,-0.026),
         hull(inside,hi,1,-0.026),hull(inside,hi,-1,-0.026)], [0,0,-direction])
@@ -113,9 +133,10 @@ export function makeCoveSkiff(planks?: SceneMaterial) {
   function sole(t: number, edge: number, backing = false): Point {
     const y = 0.031 + 0.008*(2*t-1)**2 - (backing ? 0.006 : 0)
     const keel = hull(t,0,1), rim = hull(t,1,1)
-    const level = (y-keel[1]) / (rim[1]-keel[1]) * bands
+    const sections = bands*plankCuts
+    const level = (y-keel[1]) / (rim[1]-keel[1]) * sections
     const row = Math.floor(level), offset = backing ? -0.014 : -0.024
-    const a = hull(t,row/bands,1,offset), b = hull(t,(row+1)/bands,1,offset)
+    const a = hull(t,row/sections,1,offset), b = hull(t,(row+1)/sections,1,offset)
     return [edge*(a[0]+(b[0]-a[0])*(level-row)), y, keel[2]]
   }
   for (let i = 0; i < segments; i++) {
@@ -175,7 +196,7 @@ export function makeCoveSkiff(planks?: SceneMaterial) {
     const sections = [[0,0.017,0.016],[0.026,0.024,0.023],[0.10,0.022,0.021],
       [0.12,0.016,0.016],[0.64,0.021,0.019],[0.70,0.036,0.016],
       [0.80,0.071,0.013],[0.95,0.082,0.010],[1,0.054,0.007]]
-    const corners = 8
+    const corners = 16
     function point(section: number, facet: number): Point {
       const [t,w,h] = sections[section], angle = facet*2*Math.PI/corners
       const a = Math.cos(angle)*w, b = Math.sin(angle)*h
@@ -183,11 +204,24 @@ export function makeCoveSkiff(planks?: SceneMaterial) {
         start[1]+axis[1]*t+horizontal[1]*a+vertical[1]*b,
         start[2]+axis[2]*t+horizontal[2]*a+vertical[2]*b]
     }
+    function radial(section:number,k:number):Point {
+      const angle=k*2*Math.PI/corners, [,w,h]=sections[section]
+      const a=Math.cos(angle)/w, b=Math.sin(angle)/h
+      return unit([horizontal[0]*a+vertical[0]*b,horizontal[1]*a+vertical[1]*b,horizontal[2]*a+vertical[2]*b])
+    }
     for (let section = 0; section < sections.length-1; section++) for (let k = 0; k < corners; k++) {
-      const face = [point(section,k),point(section+1,k),point(section+1,k+1),point(section,k+1)]
-      const t = sections[section][0]
-      const outward = sub(face[0],[start[0]+axis[0]*t,start[1]+axis[1]*t,start[2]+axis[2]*t])
-      quad(section === 6 ? 'cream band' : 'ash oars', face, outward)
+      const coords=[[section,k],[section+1,k],[section+1,k+1],[section,k+1]]
+      const face=coords.map(([s,i])=>point(s,i)), normals=coords.map(([s,i])=>radial(s,i))
+      quad(section === 6 ? 'cream band' : 'ash oars', face, normals[0],
+        coords.map(([s,i])=>[sections[s][0]*1.6,i/corners]),normals)
+    }
+    for (const j of [0,sections.length-1]) {
+      const center=j ? finish : start, outward=j ? axis : sub(start,finish)
+      for (let k=0; k<corners; k+=2) {
+        const fan=[k,k+1,k+2]
+        quad('ash oars',[center,...fan.map(i=>point(j,i))],outward,[[.5,.5],...fan.map((i):UV =>
+          [.5+.5*Math.cos(2*Math.PI*i/corners),.5+.5*Math.sin(2*Math.PI*i/corners)])])
+      }
     }
   }
   oar([-0.36,0.217,-1.07],[0.26,0.231,1.28])

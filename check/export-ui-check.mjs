@@ -5,12 +5,18 @@ import { test } from 'node:test'
 import { createImageExport } from '../src/ui/image-export.ts'
 
 // Drive the shipped controls through rapid cancel/retry without a GPU or an actual download.
-test('export animates until download, supports cancel and retry, and names both material comparisons', async () => {
+test('export supports cancel and retry and snapshots the chosen projection for the PNG and filename', async () => {
   const page = await readFile(new URL('../index.html', import.meta.url), 'utf8')
   const controls = new Map()
   for (const [, id] of page.matchAll(/id="(export-[\w-]+)"/g)) controls.set('#' + id, new EventTarget())
   const control = name => controls.get('#export-' + name)
   const dialog = control('dialog'), size = control('size'), spinner = control('spinner')
+  const smooth = control('smooth-projection')
+  const dialogMarkup = page.match(/<dialog id="export-dialog"[\s\S]*?<\/dialog>/)[0]
+  const switchMarkup = dialogMarkup.match(/<input[^>]*id="export-smooth-projection"[^>]*>/)[0]
+  smooth.checked = /\bchecked\b/.test(switchMarkup)
+  assert.equal(smooth.checked, true, 'Smooth projection should start enabled in Export')
+  assert.doesNotMatch(page.match(/<fieldset id="room-options"[\s\S]*?<\/fieldset>/)[0], /projection/i)
   dialog.showModal = () => { dialog.open = true }
   dialog.close = () => { dialog.open = false }
   size.options = [1024,2048,4096].map(value => ({ value: String(value) }))
@@ -45,6 +51,8 @@ test('export animates until download, supports cancel and retry, and names both 
     assert.equal(dialog.open, true)
     assert.equal(spinner.hidden, false)
     assert.equal(size.disabled, true)
+    assert.equal(smooth.disabled, true)
+    assert.equal(request.projectionMode, 'continuous')
 
     const image = { width: 2048, height: 1024 }
     complete(image)
@@ -57,6 +65,7 @@ test('export animates until download, supports cancel and retry, and names both 
     assert.equal(dialog.open, false)
     assert.equal(saves.length, 0)
     assert.equal(spinner.hidden, true)
+    assert.equal(smooth.disabled, false)
 
     click('image'); submit()
     fail(new Error('GPU allocation failed'))
@@ -71,18 +80,29 @@ test('export animates until download, supports cancel and retry, and names both 
     await setImmediate()
     assert.equal(jobs, 3)
     assert.equal(saves.length, 1)
-    assert.equal(saves[0].name, 'Harbor-basecolor-2048x1024.png')
+    assert.equal(saves[0].name, 'Harbor-basecolor-continuous-2048x1024.png')
     assert.match(saves[0].href, /^blob:/)
     assert.equal(dialog.open, false)
     assert.equal(spinner.hidden, true)
 
     current = { ...current, materialMode: 'pbr' }
+    smooth.checked = false
     click('image'); submit()
+    assert.equal(request.projectionMode, 'face')
+    // The PNG name and render use one snapshot even if the DOM changes during encoding.
+    smooth.checked = true
     complete(image)
     await setImmediate()
     finishEncoding(new Blob(['pbr'], { type: 'image/png' }))
     await setImmediate()
-    assert.equal(saves[1].name, 'Harbor-pbr-2048x1024.png')
+    assert.equal(saves[1].name, 'Harbor-pbr-face-2048x1024.png')
+    click('image'); submit()
+    assert.equal(request.projectionMode, 'continuous')
+    complete(image)
+    await setImmediate()
+    finishEncoding(new Blob(['continuous'], { type: 'image/png' }))
+    await setImmediate()
+    assert.equal(saves[2].name, 'Harbor-pbr-continuous-2048x1024.png')
     current = undefined
     ui.refresh()
     assert.equal(dialog.open, false)

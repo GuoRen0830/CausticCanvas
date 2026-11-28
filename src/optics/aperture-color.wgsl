@@ -44,7 +44,8 @@ fn calibrateAperture(in: SourceFace) -> @location(0) vec4f {
   let box = bounds(spot.polygon);
   var sum = vec4f(0);
   for (var y = box.y; y < box.w; y++) {
-    for (var x = box.x; x < box.z; x++) {
+    let row = footprintRowBounds(spot.polygon, box, y);
+    for (var x = row.x; x < row.y; x++) {
       let xy = vec2u(x,y);
       let brush = paint[y * p.image.x + x];
       if (brush.a > 0 && sameSurface(xy, hit.trianglePlusOne, tri, spot.normal)) {
@@ -59,7 +60,7 @@ fn calibrateAperture(in: SourceFace) -> @location(0) vec4f {
 
 @compute @workgroup_size(64)
 fn colorForward(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  let face = opticalIndex(id, groups);
+  let face = sceneFirst + opticalIndex(id, groups);
   if (face >= arrayLength(&sceneHits)) { return; }
   let hit = sceneHits[face];
   if (hit.trianglePlusOne == 0u) { return; }
@@ -71,7 +72,8 @@ fn colorForward(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroup
   let tint = textureLoad(entranceFilter, apertureTexel(center.xy, p.aperture, textureDimensions(entranceFilter)), 0).rgb;
   let box = bounds(spot.polygon);
   for (var y = box.y; y < box.w; y++) {
-    for (var x = box.x; x < box.z; x++) {
+    let row = footprintRowBounds(spot.polygon, box, y);
+    for (var x = row.x; x < row.y; x++) {
       let xy = vec2u(x,y);
       if (sameSurface(xy, hit.trianglePlusOne, tri, spot.normal)) {
         let irradiance = tint * (spot.density.x * colorCoverage(spot.polygon, xy));
@@ -82,6 +84,15 @@ fn colorForward(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroup
       }
     }
   }
+}
+
+@compute @workgroup_size(8,8)
+fn resolveSingleTint(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(colorResult);
+  if (any(id.xy >= size)) { return; }
+  let irradiance = bitcast<f32>(atomicLoad(&energy[id.y * size.x + id.x]));
+  let tint = textureLoad(entranceFilter, vec2u(0), 0).rgb;
+  textureStore(colorResult, id.xy, vec4f(tint * irradiance, 1));
 }
 
 @compute @workgroup_size(8,8)

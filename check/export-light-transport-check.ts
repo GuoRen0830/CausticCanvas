@@ -1,7 +1,9 @@
 import { mat4 } from 'wgpu-matrix'
-import { createFlatLens } from '../src/geometry/lens-mesh'
+import { createFlatLens, createLens } from '../src/geometry/lens-mesh'
+import { uniformIlluminationHeights } from '../src/optimization/uniform-illumination'
 import { createExportTransport } from '../src/rendering/export-transport'
 import { buildSceneBvh } from '../src/rendering/scene-bvh'
+import { reference } from './optics-reference'
 
 // One active right triangular beam covers half of a one-square-metre aperture.
 // Its 0.5 W flux gives exactly 1 W/m² on a front-facing diffuse receiver.
@@ -40,27 +42,41 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
     const depth = target('depth24plus').createView()
     const receiverZ = 0.6, blockerZ = 0.3
 
-    async function create(scene: 'split' | 'sliver', direction: number[]) {
+    type BlockerSide = 'front' | 'back' | 'both'
+    type Fixture = 'plane' | 'split' | 'sliver' | 'seam'
+    function geometry(scene: Fixture, side: BlockerSide = 'front') {
       const vertices: number[] = [], indices: number[] = []
+      const draws: { firstIndex: number; indexCount: number; doubleSided: boolean }[] = []
       function polygon(points: number[][], z: number, id: number) {
         const first = vertices.length / 11
+        const firstIndex = indices.length
+        if (id === 2 && side !== 'front') points.reverse()
         for (const [x, y] of points) vertices.push(x, y, z, 0, 0, -1, 1, 1, 1, 0, id)
         for (let i = 1; i + 1 < points.length; i++) indices.push(first, first + i, first + i + 1)
+        draws.push({ firstIndex, indexCount: indices.length - firstIndex, doubleSided: id === 2 && side === 'both' })
       }
-      polygon([[-3, -2], [-3, 5], [5, -2]], receiverZ, 1)
+      if (scene === 'seam') {
+        polygon([[-3,-2], [-3,5], [-0.25,5], [-0.25,-2]], receiverZ, 1)
+        polygon([[-0.25,-2], [-0.25,5], [5,5], [5,-2]], receiverZ, 2)
+      } else {
+        polygon([[-3, -2], [-3, 5], [5, -2]], receiverZ, 1)
+      }
       if (scene === 'split') {
         polygon([[-1, -1], [-1, 0.5], [0.5, -1], [0.5, -1.25]], blockerZ, 2)
-      } else {
+      } else if (scene === 'sliver') {
         // None of the four tilted sub-beam centers touch this small plate.
         // Only a receiver-to-aperture visibility segment can see its shadow.
         polygon([[-0.29, -0.42], [-0.29, -0.32], [-0.24, -0.32], [-0.24, -0.42]], blockerZ, 2)
         // A backward visibility ray must stop at the lens before this large plate.
         polygon([[-3, -2], [-3, 5], [5, -2]], -0.15, 3)
       }
-      const bvh = buildSceneBvh({ vertices: Float32Array.from(vertices), indices: Uint32Array.from(indices) })
+      const bvh = buildSceneBvh({ vertices: Float32Array.from(vertices), indices: Uint32Array.from(indices), draws })
+      return [upload(bvh.triangles, GPUBufferUsage.STORAGE), upload(bvh.nodes, GPUBufferUsage.STORAGE)] as const
+    }
+    async function create(scene: Fixture, direction: number[], projectionMode?: 'continuous', side?: BlockerSide) {
       const buffer = upload(Float32Array.of(...direction, 0.5, 0, 0, 1, 0), GPUBufferUsage.STORAGE)
-      return keep(await createExportTransport(device, { buffer, lens }, upload(bvh.triangles, GPUBufferUsage.STORAGE),
-        upload(bvh.nodes, GPUBufferUsage.STORAGE), undefined, signal))
+      return keep(await createExportTransport(device, { buffer, lens }, ...geometry(scene, side), undefined, signal,
+        undefined, projectionMode && { projectionMode, relativeIOR: 1.7 }))
     }
     type Transport = Awaited<ReturnType<typeof create>>
     async function capture(transport: Transport, z: number, id: number, metal = false) {
@@ -131,6 +147,82 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
     // The blocker casts an oblique shadow across x in [-.065,-.015].
     if (tilted[29 + size * 8] > 1e-5 || Math.abs(tilted[33 + size * 8] - oblique) > 0.03 * oblique) {
       throw Error('The export shadow segment missed a fine blocker or continued beyond the lens')
+    }
+    const continuousSplit = await create('split', [0, 0, 1], 'continuous')
+    const splitFront = flux(await capture(continuousSplit, blockerZ, 2))
+    const splitBack = flux(await capture(continuousSplit, receiverZ, 1))
+    if (Math.abs(splitFront - 0.125) > 0.006 || Math.abs(splitBack - 0.375) > 0.006) {
+      throw Error(`Continuous projection leaked energy across depth layers: front=${splitFront}, back=${splitBack}`)
+    }
+    const smoothSliver = await capture(await create('sliver', [0, 0, 1], 'continuous'), receiverZ, 1)
+    if (smoothSliver[14 + size * 8] > 1e-5 || smoothSliver[18 + size * 8] < 0.30) {
+      throw Error('Continuous projection failed the thin-blocker visibility test')
+    }
+
+    // A single-sided sheet viewed from behind by the lamp must agree with
+    // the artist's top-light view. Check both forward hits and reverse shadows.
+    for (const side of ['back', 'both'] as const) {
+      const sheet = await create('split', [0,0,1], 'continuous', side)
+      const received = flux(await capture(sheet, receiverZ, 1))
+      const thin = await create('sliver', [0,0,1], 'continuous', side)
+      const atShadow = (await capture(thin, receiverZ, 1))[14 + size * 8]
+      const visible = side === 'both'
+      report(`Reversed ${side} sheet: ${received.toFixed(4)} W on floor, thin-shadow radiance ${atShadow.toFixed(4)}.`)
+      if (Math.abs(received - (visible ? 0.375 : 0.5)) > 0.006 ||
+          Math.abs(atShadow - (visible ? 0 : 1/Math.PI)) > 0.002) {
+        throw Error('Forward receiver and backward shadow rays disagree with material sidedness.')
+      }
+    }
+
+    // A boundary between two coplanar imported objects crosses several
+    // beam footprints. Composite each plate's G-buffer samples on its side.
+    const seam = await create('seam', [0,0,1], 'continuous')
+    const left = await capture(seam, receiverZ, 1), right = await capture(seam, receiverZ, 2)
+    const joined = left.map((value, i) => i % size < size / 4 ? value : right[i])
+    report(`Coplanar object seam: ${flux(joined).toFixed(4)} W on joined floor.`)
+    const whole = await capture(await create('plane', [0,0,1], 'continuous'), receiverZ, 1)
+    if (joined.some((v,i) => Math.abs(v - whole[i]) > 0.002)) {
+      throw Error('Splitting a coplanar receiver into objects introduced a seam in the light.')
+    }
+
+    // Magnify the project's initial uniform aperture onto a larger flat patch.
+    // Only the reconstruction changes between these two captures.
+    const spec = { columns: 9, rows: 9, sizeX: 0.12, sizeY: 0.12, thickness: 0.02 }
+    const receiver = { width: 1, height: 1, sizeX: 0.6, sizeY: 0.6, z: receiverZ }
+    const optics = { lensIOR: 1.7, outsideIOR: 1, incidentIrradiance: 1 }
+    const heights = uniformIlluminationHeights(spec, optics, receiver, {
+      samples: new Uint32Array(), surfaceAreas: new Float32Array(),
+    })
+    const magnifier = createLens(device, spec, heights)
+    keep(magnifier.heightBuffer)
+    const { beams } = reference({ lens: spec, optics, receiver }, heights)
+    const field = { buffer: upload(Float32Array.from(beams), GPUBufferUsage.STORAGE), lens: magnifier }
+    const plane = geometry('plane')
+    words.set([spec.columns, spec.rows], 32)
+    data.set([spec.sizeX, spec.sizeY], 34)
+    device.queue.writeBuffer(frame, 0, data)
+    const power = spec.sizeX * spec.sizeY * optics.incidentIrradiance
+    const expectedRadiance = power / (receiver.sizeX * receiver.sizeY * Math.PI)
+    for (const projectionMode of ['face', 'continuous'] as const) {
+      const transport = keep(await createExportTransport(device, field, ...plane, undefined, signal, undefined,
+        { projectionMode, relativeIOR: optics.lensIOR / optics.outsideIOR }))
+      const image = await capture(transport, receiverZ, 1)
+      if (Math.abs(flux(image) / power - 1) > 0.015) {
+        throw Error(`${projectionMode} magnified aperture delivered ${flux(image)} W, expected ${power} W`)
+      }
+      // Stay within the footprint: outer vertices only have a one-sided slope.
+      let squaredError = 0, darkPixels = 0
+      for (let y = 24; y < 40; y++) for (let x = 24; x < 40; x++) {
+        const relative = image[y * size + x] / expectedRadiance
+        squaredError += (relative - 1) ** 2
+        if (relative < 0.01) darkPixels++
+      }
+      const rms = Math.sqrt(squaredError / 256)
+      if (projectionMode === 'face' && darkPixels < 50) throw Error('The control failed to resolve isolated face footprints')
+      if (projectionMode === 'continuous' && (darkPixels || rms > 0.12)) {
+        throw Error(`Continuous projection left ${darkPixels} dark pixels; relative RMS error ${rms}`)
+      }
+      report(`PASS ${projectionMode} magnified aperture: ${flux(image).toPrecision(4)} W, ${darkPixels}/256 dark interior pixels, relative RMS ${rms.toPrecision(3)}`)
     }
   } finally {
     for (const resource of objects.reverse()) resource.destroy()

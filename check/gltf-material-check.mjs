@@ -58,6 +58,29 @@ function local(path, bytes) {
   return file
 }
 
+test('normalized quantized positions and crop bounds use the same world coordinates', async () => {
+  const site = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, watch: null } })
+  try {
+    const { readPreviewGltf } = await site.ssrLoadModule('/src/geometry/preview-gltf.ts')
+    const points = new Int8Array([64,-128,0,0, 127,-128,0,0, 64,0,0,0])
+    const doc = {
+      asset: { version: '2.0' }, extensionsRequired: ['KHR_mesh_quantization'],
+      scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, translation: [2,2,0], scale: [2,1,1] }],
+      buffers: [{ byteLength: points.byteLength }], bufferViews: [{ buffer: 0, byteLength: points.byteLength, byteStride: 4 }],
+      accessors: [{ bufferView: 0, count: 3, type: 'VEC3', componentType: 5120, normalized: true,
+        min: [64,-128,0], max: [127,0,0] }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    }
+    let bounds
+    const asset = await readPreviewGltf({ data: await glb(doc, Buffer.from(points.buffer)).arrayBuffer(), base: new URL('file:///') }, undefined, {
+      pbr: true, crop(nodes) { bounds = nodes[0]; return { min: [3,0.9,-1], max: [4.01,2.01,1] } },
+    })
+    assert.equal(asset.mesh.indices.length, 3)
+    assert.deepEqual(bounds.max, [4,2,0])
+    assert.deepEqual(bounds.min.map(Math.fround), [...asset.mesh.vertices.slice(0,3)])
+  } finally { await site.close() }
+})
+
 test('local GLB and nested glTF retain PBR factors, per-slot UVs and embedded/external maps', async () => {
   const site = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, watch: null } })
   try {

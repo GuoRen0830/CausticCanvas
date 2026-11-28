@@ -1,3 +1,5 @@
+import type { ProjectionMode } from '../rendering/room-export'
+
 interface ExportScene {
   name: string
   aspect: number
@@ -8,6 +10,7 @@ export interface ImageExportRequest {
   width: number
   height: number
   signal: AbortSignal
+  projectionMode: ProjectionMode
 }
 
 export function getExportSize(aspect: number, longEdge: number) {
@@ -39,9 +42,9 @@ export async function encodeExportPng(image: ImageData, signal: AbortSignal): Pr
   }
 }
 
-function filename({ name, materialMode }: ExportScene, width: number, height: number) {
+function filename({ name, materialMode }: ExportScene, projectionMode: ProjectionMode, width: number, height: number) {
   const stem = name.replace(/\.(obj|gltf|glb)$/i, '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').trim().slice(0, 100)
-  return [stem || 'Caustic Canvas', materialMode, `${width}x${height}.png`].filter(Boolean).join('-')
+  return [stem || 'Caustic Canvas', materialMode, projectionMode, `${width}x${height}.png`].filter(Boolean).join('-')
 }
 
 export function createImageExport(options: {
@@ -54,6 +57,7 @@ export function createImageExport(options: {
   const dialog = document.querySelector<HTMLDialogElement>('#export-dialog')!
   const form = document.querySelector<HTMLFormElement>('#export-form')!
   const size = document.querySelector<HTMLSelectElement>('#export-size')!
+  const smoothProjection = document.querySelector<HTMLInputElement>('#export-smooth-projection')!
   const submit = document.querySelector<HTMLButtonElement>('#export-submit')!
   const cancelButton = document.querySelector<HTMLButtonElement>('#export-cancel')!
   const spinner = document.querySelector<HTMLSpanElement>('#export-spinner')!
@@ -72,11 +76,13 @@ export function createImageExport(options: {
   }
 
   function refresh() {
+    // An export from a lost device can settle after an in-page recovery.
+    if (signal.aborted) return
     const current = getScene()
-    open.disabled = signal.aborted || !current || !!job
-    size.disabled = submit.disabled = !!job
+    open.disabled = !current || !!job
+    size.disabled = smoothProjection.disabled = submit.disabled = !!job
     spinner.hidden = !job
-    if (!current || signal.aborted) { cancel(); return }
+    if (!current) { cancel(); return }
     if (job) return
     for (const option of size.options) {
       const { width, height } = getExportSize(current.aspect, Number(option.value))
@@ -95,6 +101,7 @@ export function createImageExport(options: {
     const scene = getScene()
     if (job || !scene || !dialog.open || signal.aborted) return
     const { width, height } = getExportSize(scene.aspect, Number(size.value))
+    const projectionMode: ProjectionMode = smoothProjection.checked ? 'continuous' : 'face'
     const request = new AbortController()
     job = request
     clearError()
@@ -103,7 +110,7 @@ export function createImageExport(options: {
     cancelButton.focus()
     let downloaded = false
     try {
-      const image = await render({ width, height, signal: request.signal })
+      const image = await render({ width, height, signal: request.signal, projectionMode })
       request.signal.throwIfAborted()
       if (image.width !== width || image.height !== height) throw new Error('The rendered image has unexpected dimensions.')
       const blob = await encodeExportPng(image, request.signal)
@@ -112,7 +119,7 @@ export function createImageExport(options: {
       objectUrl = URL.createObjectURL(blob)
       const download = document.createElement('a')
       download.href = objectUrl
-      download.download = filename(scene, width, height)
+      download.download = filename(scene, projectionMode, width, height)
       download.click()
       // The browser may consume the URL after this event has finished.
       releaseTimer = window.setTimeout(releaseDownload, 60_000)
@@ -135,6 +142,7 @@ export function createImageExport(options: {
     if (!open.disabled) dialog.showModal()
   }, { signal })
   size.addEventListener('change', clearError, { signal })
+  smoothProjection.addEventListener('change', clearError, { signal })
   cancelButton.addEventListener('click', cancel, { signal })
   dialog.addEventListener('cancel', event => { event.preventDefault(); cancel() }, { signal })
   dialog.addEventListener('click', event => {

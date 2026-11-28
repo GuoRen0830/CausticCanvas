@@ -153,6 +153,63 @@ export function makeDryingRack() {
   return mesh.finish()
 }
 
+function cooperedBarrel(mesh: HarborMesh) {
+  const height=0.87, staves=18, angle=2*Math.PI/staves
+  const radius=(y: number) => 0.26+0.36*(y/height)*(1-y/height)
+  const boards=['dock oak','sawn cedar','dock oak','ochre boards','dock oak','sawn cedar']
+  const fractions=[0,0.055,0.5,0.945,1], recess=[-0.003,0,0,0,-0.003]
+  for (let stave=0; stave<staves; stave++) {
+    const mat=boards[stave%boards.length]
+    for (let k=1; k<fractions.length; k++) {
+      const drda=(recess[k]-recess[k-1])/((fractions[k]-fractions[k-1])*angle)
+      for (let row=0; row<6; row++) {
+        const points: Point[]=[], normals: Point[]=[], uvs: [number,number][]=[]
+        for (const [j,layer] of [[k-1,row],[k,row],[k,row+1],[k-1,row+1]]) {
+          const y=layer*height/6, a=(stave+fractions[j])*angle
+          const r=radius(y)+recess[j], c=Math.cos(a), s=Math.sin(a), t=-drda/r
+          points.push([r*c,y,r*s])
+          normals.push([c-s*t,-0.36*(1-2*y/height)/height,s+c*t])
+          uvs.push([0.92*y+0.43*stave,0.13*fractions[j]+0.27*stave])
+        }
+        mesh.face(mat,points,normals[0],normals,uvs)
+      }
+    }
+  }
+  for (const y of [0.074,0.227,0.643,0.796]) {
+    const band: [number,number][]= [[-0.022,-0.006],[-0.022,0.003],[-0.018,0.006],
+      [0.018,0.006],[0.022,0.003],[0.022,-0.006]].map(([dy,dr]) => [y+dy,radius(y+dy)+dr])
+    mesh.turnedSurface('wrought iron',0,0,band,36)
+  }
+  const inner=0.244
+  for (const top of [false,true]) {
+    const y=top ? height : 0, inset=top ? -0.014 : 0.014
+    const n: Point=[0,top ? 1 : -1,0], head=y+inset
+    for (let stave=0; stave<staves; stave++) for (let k=1; k<fractions.length; k++) {
+      const a=(stave+fractions[k-1])*angle, b=(stave+fractions[k])*angle
+      const edge=(theta: number, r: number, level: number): Point => [r*Math.cos(theta),level,r*Math.sin(theta)]
+      const innerA=edge(a,inner,y), innerB=edge(b,inner,y)
+      const rim=[edge(a,radius(y)+recess[k-1],y),edge(b,radius(y)+recess[k],y),innerB,innerA]
+      mesh.face(boards[stave%boards.length],rim,n,undefined,rim.map(([px,,pz]) => [px*1.32,pz*1.32]))
+      mesh.face('dock oak',[innerA,innerB,edge(b,inner,head),edge(a,inner,head)],
+        [-Math.cos((a+b)/2),0,-Math.sin((a+b)/2)])
+    }
+    const disk=Array.from({length:36},(_,i): Point =>
+      [inner*Math.cos(i*Math.PI/18),head+inset*0.2,inner*Math.sin(i*Math.PI/18)])
+    mesh.face('dock oak',disk,n)
+    for (let i=0; i<7; i++) {
+      const z0=inner*(2*i/7-1)+0.001, z1=inner*(2*(i+1)/7-1)-0.001
+      // Chords track the circular head while narrow kerfs separate each plank.
+      for (let j=0; j<4; j++) {
+        const a=z0+(z1-z0)*j/4, b=z0+(z1-z0)*(j+1)/4
+        const xa=Math.sqrt(inner*inner-a*a), xb=Math.sqrt(inner*inner-b*b)
+        const corners: Point[]=[[-xa,head,a],[xa,head,a],[xb,head,b],[-xb,head,b]]
+        mesh.face(i%3===0 ? 'dock oak' : 'sawn cedar',corners,n,undefined,
+          corners.map(([px,,pz]) => [px*0.92+i*0.36,pz*1.34]))
+      }
+    }
+  }
+}
+
 export function makeLocalCargo(kind: 'crate' | 'barrel' | 'lantern') {
   const mesh = new HarborMesh()
   if (kind === 'crate') {
@@ -161,31 +218,25 @@ export function makeLocalCargo(kind: 'crate' | 'barrel' | 'lantern') {
     for (const side of [-1,1]) {
       for (let row = 0; row < 5; row++) {
         const y = (row+0.5)*height/5
-        mesh.box('sawn cedar', 0, y, side*depth/2, width, height/5-0.009, 0.037)
-        mesh.box('sawn cedar', side*width/2, y, 0, 0.037, height/5-0.009, depth)
+        mesh.box('sawn cedar', 0, y, side*depth/2, width, height/5-0.009, 0.037,0.004)
+        mesh.beam('sawn cedar',[side*width/2,y,-depth/2],[side*width/2,y,depth/2],0.037,height/5-0.009,0.004)
       }
-      for (const x of [-0.38,0.38]) mesh.box('dock oak', x, height/2, side*(depth/2+0.026), 0.072, height+0.01, 0.039)
+      for (const x of [-0.38,0.38]) mesh.beam('dock oak',[x,-0.005,side*(depth/2+0.026)],
+        [x,height+0.005,side*(depth/2+0.026)],0.072,0.039,0.004)
       mesh.beam('ochre boards', [-0.34,0.043,side*(depth/2+0.026)],
-        [0.34,height-0.043,side*(depth/2+0.026)], 0.032, 0.075)
+        [0.34,height-0.043,side*(depth/2+0.026)], 0.032, 0.075,0.004)
     }
-    for (let i = 0; i < 5; i++) mesh.box('sawn cedar', 0, height+0.012, -depth/2+(i+0.5)*depth/5, width, 0.032, depth/5-0.005)
+    for (let i = 0; i < 5; i++) mesh.box('sawn cedar', 0, height+0.012, -depth/2+(i+0.5)*depth/5, width, 0.032, depth/5-0.005,0.003)
   } else if (kind === 'barrel') {
-    mesh.column('dock oak', 0, 0, [[0,0.26], [0.16,0.32], [0.43,0.35], [0.70,0.32], [0.87,0.26]],
-      18, ['sawn cedar','dock oak','ochre boards','dock oak'])
-    for (const [y,r] of [[0.09,0.305],[0.22,0.336],[0.63,0.34],[0.778,0.308]]) {
-      mesh.column('wrought iron', 0, 0, [[y-0.023,r], [y+0.023,r]], 18)
-    }
-    for (let j = -2; j <= 2; j++) {
-      const z = j*0.092, span = 2*Math.sqrt(0.248**2-(Math.abs(z)+0.044)**2)
-      mesh.box('sawn cedar', 0, 0.874, z, span, 0.018, 0.087)
-    }
+    cooperedBarrel(mesh)
   } else {
-    mesh.column('wrought iron', 0, 0, [[0,0.115], [0.036,0.12], [0.07,0.086]])
+    mesh.column('wrought iron', 0, 0, [[0,0.115], [0.008,0.122],[0.031,0.122],[0.036,0.12], [0.07,0.086]],24,'smooth')
     mesh.column('lamp glass', 0, 0, [[0.065,0.081], [0.205,0.099], [0.228,0.086]], 8)
     for (const x of [-0.065,0.065]) for (const z of [-0.065,0.065]) {
       mesh.beam('wrought iron', [x,0.056,z], [1.18*x,0.232,1.18*z], 0.014, 0.014)
     }
-    mesh.column('wrought iron', 0, 0, [[0.224,0.118], [0.242,0.118], [0.279,0.043], [0.30,0.038]], 12)
+    mesh.column('wrought iron', 0, 0, [[0.224,0.112],[0.227,0.118],[0.239,0.118],[0.242,0.114],
+      [0.279,0.043],[0.295,0.041],[0.30,0.038]],24,'smooth')
     let last: Point = [-0.07,0.263,0]
     for (let i = 1; i <= 10; i++) {
       const angle = Math.PI*i/10, p: Point = [-0.07*Math.cos(angle), 0.263+0.127*Math.sin(angle), 0]
@@ -200,8 +251,9 @@ export function makeMoorings(points: { post: Point; boat: Point }[]) {
   const mesh = new HarborMesh()
   for (const { post: [x,y,z], boat } of points) {
     ++mesh.object
-    mesh.column('wrought iron', x, z, [[y,0.105], [y+0.030,0.105], [y+0.058,0.058],
-      [y+0.16,0.044], [y+0.18,0.074], [y+0.21,0.074]])
+    mesh.column('wrought iron', x, z, [[y,0.102],[y+0.005,0.105],[y+0.026,0.105],[y+0.030,0.101],
+      [y+0.058,0.058],[y+0.144,0.044],[y+0.16,0.046],[y+0.18,0.071],[y+0.185,0.074],[y+0.203,0.074],
+      [y+0.21,0.067]],24,'smooth')
     const from: Point = [x,y+0.112,z]
     let last = from
     for (let i = 1; i <= 11; i++) {
@@ -236,6 +288,7 @@ const finishes = new Map<string, SceneMaterial>([
   ['lamp glass', { color: [0.76, 0.60, 0.30], roughness: 0.16 }],
   ['fish market silver', { color: [0.78,0.83,0.76], roughness: 0.24 }],
   ['fish market mackerel', { color: [0.22,0.38,0.42], roughness: 0.27 }],
+  ['fish eye', { color: [0.026,0.038,0.043], roughness: 0.20 }],
   ['aged zinc', { color: [0.27, 0.35, 0.35], metallic: 0.70, roughness: 0.49 }],
   ['weathered zinc', { color: [0.245, 0.325, 0.31], metallic: 0.41, roughness: 0.63 }],
   ['zinc flashing', { color: [0.41, 0.47, 0.46], metallic: 0.92, roughness: 0.31 }],
@@ -250,50 +303,109 @@ export class HarborMesh {
   private batches = new Map<string, number[]>()
   object = 2
 
-  face(material: string, corners: Point[], outward: Point) {
+  private batch(material: string) {
+    let indices = this.batches.get(material)
+    if (!indices) { indices = []; this.batches.set(material, indices) }
+    return indices
+  }
+
+  private vertex(p: Point, normal: Point, u: number, v: number) {
+    const index = this.vertices.length / sceneVertexStride
+    this.vertices.push(...p, ...normal, 1,1,1,0,this.object)
+    this.uvs.push(u,v)
+    return index
+  }
+
+  face(material: string, corners: Point[], outward: Point, normals?: Point[], uvs?: [number,number][]) {
     const n = unit(cross(subtract(corners[1], corners[0]), subtract(corners[2], corners[0])))
     const flip = dot(n, outward) < 0, sign = flip ? -1 : 1
-    let batch = this.batches.get(material)
-    if (!batch) { batch = []; this.batches.set(material, batch) }
+    const batch = this.batch(material)
     const edge = subtract(corners[1], corners[0]), other = subtract(corners.at(-1)!, corners[0])
     const grain = unit(Math.hypot(...edge) >= Math.hypot(...other) ? edge : other)
     const across = cross(n, grain), first = this.vertices.length / sceneVertexStride
-    for (const p of corners) {
-      this.vertices.push(...p, sign*n[0], sign*n[1], sign*n[2], 1,1,1,0,this.object)
-      this.uvs.push(dot(p, grain)*0.92, dot(p, across)*1.34)
+    const flat: Point = [sign*n[0],sign*n[1],sign*n[2]]
+    for (const [i,p] of corners.entries()) {
+      const uv = uvs?.[i]
+      this.vertex(p,normals ? unit(normals[i]) : flat,
+        uv ? uv[0] : dot(p,grain)*0.92, uv ? uv[1] : dot(p,across)*1.34)
     }
     for (let i = 2; i < corners.length; i++) batch.push(first, first+(flip ? i : i-1), first+(flip ? i-1 : i))
   }
 
-  beam(material: string, a: Point, b: Point, width: number, depth: number) {
+  beam(material: string, a: Point, b: Point, width: number, depth: number, bevel=0) {
     const axis = unit(subtract(b, a)), guide: Point = Math.abs(axis[1]) > 0.97 ? [0,0,1] : [0,1,0]
     const side = unit(cross(axis, guide)), vertical = cross(side, axis)
-    const section = (origin: Point) => [[-1,-1], [1,-1], [1,1], [-1,1]].map(([i,j]): Point => [
-      origin[0] + 0.5*(i*width*side[0]+j*depth*vertical[0]),
-      origin[1] + 0.5*(i*width*side[1]+j*depth*vertical[1]),
-      origin[2] + 0.5*(i*width*side[2]+j*depth*vertical[2])])
+    const w=width/2, d=depth/2, c=Math.min(bevel,w*0.45,d*0.45)
+    const sectionCorners = c>0 ? [[-w+c,-d],[w-c,-d],[w,-d+c],[w,d-c],
+      [w-c,d],[-w+c,d],[-w,d-c],[-w,-d+c]] : [[-w,-d],[w,-d],[w,d],[-w,d]]
+    const section = (origin: Point) => sectionCorners.map(([u,v]): Point => [
+      origin[0] + u*side[0]+v*vertical[0],origin[1] + u*side[1]+v*vertical[1],origin[2] + u*side[2]+v*vertical[2]])
     const start = section(a), end = section(b)
     this.face(material, start, subtract(a,b))
     this.face(material, end, axis)
-    for (let i = 0; i < 4; i++) {
-      const j = (i+1) % 4
+    for (let i = 0; i < start.length; i++) {
+      const j = (i+1) % start.length
       const outward = start[i].map((v,k) => v + start[j][k] - 2*a[k]) as Point
       this.face(material, [start[i], end[i], end[j], start[j]], outward)
     }
   }
 
-  box(mat: string, x: number, y: number, z: number, w: number, h: number, d: number) {
-    this.beam(mat, [x-w/2,y,z], [x+w/2,y,z], d,h)
+  box(mat: string, x: number, y: number, z: number, w: number, h: number, d: number, bevel=0) {
+    this.beam(mat, [x-w/2,y,z], [x+w/2,y,z], d,h,bevel)
   }
 
-  column(mat: string, x: number, z: number, rings: [number, number][], sides = 14, staves?: string[]) {
-    const sections = rings.map(([y,r]) => Array.from({length:sides}, (_,i): Point => [
-      x+r*Math.cos(2*Math.PI*i/sides), y, z+r*Math.sin(2*Math.PI*i/sides)]))
+  // An increasing profile faces out, a decreasing profile faces in. Hollow
+  // castings can continue across their lip and return along the inside.
+  turnedSurface(mat: string, x: number, z: number, rings: [number,number][], sides: number, bands?: string[]) {
+    const segments = rings.slice(1).map(([y,r], i) => {
+      const dy = y-rings[i][0], dr = r-rings[i][1], length = Math.hypot(dy,dr)
+      return { radial:dy/length, up:-dr/length, length }
+    })
+    const angles = Array.from({length:sides+1}, (_,i) => 2*Math.PI*(i%sides)/sides)
+    // Integer wraps meet exactly across the seam. U follows the axis so
+    // wooden grips, turned posts and timber poles have longitudinal grain.
+    const repeats = Math.max(1,Math.round(2*Math.PI*Math.max(...rings.map(([,r]) => r))*1.34))
+    function join(a: number, b: number) {
+      return segments[a].radial*segments[b].radial + segments[a].up*segments[b].up >= Math.cos(Math.PI/4)
+    }
+    const ring = (row: number, segment: number, distance: number) => {
+      let {radial,up} = segments[segment]
+      if (row>0 && row<segments.length && join(row-1,row)) {
+        radial = segments[row-1].radial + segments[row].radial
+        up = segments[row-1].up + segments[row].up
+      }
+      const magnitude = Math.hypot(radial,up), [y,r] = rings[row]
+      return angles.map((a,i) => {
+        const c=Math.cos(a), s=Math.sin(a)
+        return this.vertex([x+r*c,y,z+r*s],[radial*c/magnitude,up/magnitude,radial*s/magnitude],
+          distance*0.92,repeats*i/sides)
+      })
+    }
+    let previous: number[] = [], distance=0
+    for (let i=0; i<segments.length; i++) {
+      const start = i>0 && join(i-1,i) ? previous : ring(i,i,distance)
+      distance += segments[i].length
+      const end = ring(i+1,i,distance), batch = this.batch(bands?.[i] ?? mat)
+      for (let j=0; j<sides; j++) batch.push(start[j],end[j],end[j+1],start[j],end[j+1],start[j+1])
+      previous = end
+    }
+  }
+
+  column(mat: string, x: number, z: number, rings: [number, number][], sides = 14, finish?: string[] | 'smooth') {
+    const cap = ([y,r]: [number,number]): Point[] => Array.from({length:sides}, (_,i) =>
+      [x+r*Math.cos(2*Math.PI*i/sides),y,z+r*Math.sin(2*Math.PI*i/sides)])
+    if (finish === 'smooth') {
+      this.face(mat,cap(rings[0]),[0,-1,0])
+      this.face(mat,cap(rings.at(-1)!),[0,1,0])
+      this.turnedSurface(mat,x,z,rings,sides)
+      return
+    }
+    const sections = rings.map(cap)
     this.face(mat, sections[0], [0,-1,0])
     this.face(mat, sections.at(-1)!, [0,1,0])
     for (let row = 1; row < sections.length; row++) for (let i = 0; i < sides; i++) {
       const j = (i+1) % sides, a = sections[row-1], b = sections[row]
-      this.face(staves?.[i%staves.length] ?? mat, [a[i], a[j], b[j], b[i]],
+      this.face(finish?.[i%finish.length] ?? mat, [a[i], a[j], b[j], b[i]],
         [a[i][0]+a[j][0]-2*x, 0, a[i][2]+a[j][2]-2*z])
     }
   }

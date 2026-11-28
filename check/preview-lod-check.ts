@@ -1,7 +1,17 @@
 import { readPreviewGltf, type PreviewGltfDocument } from '../src/geometry/preview-gltf'
+import { clusterPreviewPrimitive } from '../src/geometry/preview-lod'
 import { sceneVertexStride } from '../src/rendering/scene-mesh'
 
 export async function checkPreviewLod(report: (line: string) => void) {
+  // The second face starts front-facing, but snapping its three corners
+  // flattens it exactly onto the back of the first. The last face sets scale.
+  const fold = new Float32Array([0,0,0, 1,0,0, 2,1,0, 0.02,0.01,0, 1,0.48,0, 2,0.52,0, 3,0,0, 3,3,0])
+  const doubleSided = (middle: number[]) => clusterPreviewPrimitive(fold.slice(),
+    new Uint32Array([0,1,2, ...middle, 0,6,7]), 16, false, true)
+  if (doubleSided([3,5,4]).length !== 6 || doubleSided([0,2,1]).length !== 9) {
+    throw new Error('Scan LOD must remove inverted coplanar folds while retaining authored opposing faces.')
+  }
+  report('Double-sided scan LOD resolves collapsed folds and preserves authored front and back faces.')
   // Two adjacent UV charts meet at x=1, with U=1 on one side and U=0 on the other.
   const positions: number[] = [], uvs: number[] = [], indices: number[] = []
   const steps = 30

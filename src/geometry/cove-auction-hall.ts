@@ -1,5 +1,6 @@
 import { HarborMesh } from './cove-quayside'
 import { shoreHeight } from './cove-shore'
+import { curvedPanel } from './cove-surface-patch'
 
 type Point = [number, number, number]
 const blue = 'harbor blue', cedar = 'sawn cedar', oak = 'dock oak', white = 'salt-bleached slats'
@@ -12,20 +13,31 @@ export const auctionFront = -3.65
 // The courses overlap uphill. Thickness is visible at the eaves and verges.
 function pantiles(mesh: HarborMesh, surface: (u: number, v: number) => Point, columns: number, rows: number) {
   const profile = [0.003,0.001,0,0.005,0.022,0.033,0.023,0.004]
+  // Interpolate the pressed S-section so a grazing reflection can cross the
+  // rounded ridge. The lip and overlap remain separate, sharp-edged geometry.
+  function section(u: number) {
+    const x = u*(profile.length-1), i = Math.min(profile.length-2,Math.max(0,Math.floor(x))), t=x-i
+    const a=profile[i], b=profile[i+1]
+    const m0=i ? (b-profile[i-1])/2 : b-a
+    const m1=i+2<profile.length ? (profile[i+2]-a)/2 : b-a
+    return (2*t**3-3*t*t+1)*a+(t**3-2*t*t+t)*m0+(-2*t**3+3*t*t)*b+(t**3-t*t)*m1
+  }
+  const segments=14
   for (let j=0; j<rows; j++) for (let i=0; i<columns; i++) {
     const mat = (7*i+3*j+i*j)%9 < 3 ? fired : clay
     const lo = (j-(j ? 0.072 : 0))/rows, hi = (j+1)/rows
-    const at = (k: number, t: number, lower=false): Point => {
-      const u = (i+(k/(profile.length-1))*0.993)/columns
+    const at = (s: number, t: number, lower=false): Point => {
+      const u = (i+s*0.993)/columns
       const [x,y,z] = surface(u,t)
-      return [x,y+profile[k]+0.012*(hi-t)/(hi-lo)-(lower ? 0.010 : 0),z]
+      return [x,y+section(s)+0.012*(hi-t)/(hi-lo)-(lower ? 0.010 : 0),z]
     }
-    for (let k=0; k+1<profile.length; k++) {
-      const a=at(k,lo), b=at(k+1,lo), c=at(k+1,hi), d=at(k,hi)
-      mesh.face(mat,[a,b,c,d],[0,1,0])
-      mesh.face(mat,[a,b,at(k+1,lo,true),at(k,lo,true)],[a[0]-d[0],0,a[2]-d[2]])
-      if (i===0 && k===0 || i===columns-1 && k===profile.length-2) {
-        const side = i===0 ? k : k+1, opposite=i===0 ? b : a, outside=at(side,lo)
+    const chart=(s:number,t:number):[number,number]=>[(i+s)/columns*3.1+i*0.27,t*2.7+j*0.39]
+    for (let k=0; k<segments; k++) {
+      const s=k/segments, next=(k+1)/segments, a=at(s,lo), b=at(next,lo), d=at(s,hi)
+      curvedPanel(mesh,mat,at,s,next,lo,hi,[0,1,0],chart)
+      mesh.face(mat,[a,b,at(next,lo,true),at(s,lo,true)],[a[0]-d[0],0,a[2]-d[2]])
+      if (i===0 && k===0 || i===columns-1 && k===segments-1) {
+        const side = i===0 ? s : next, opposite=i===0 ? b : a, outside=at(side,lo)
         mesh.face(mat,[outside,at(side,hi),at(side,hi,true),at(side,lo,true)],
           [outside[0]-opposite[0],0,outside[2]-opposite[2]])
       }

@@ -2,6 +2,7 @@ import linen from '../../scene/smugglers-cove/market-linen.png?inline'
 import { HarborMesh, quayLevel } from './cove-quayside'
 import { fish } from './cove-catch'
 import { addAuctionHall, auctionFront } from './cove-auction-hall'
+import { curvedPanel } from './cove-surface-patch'
 import { shoreHeight } from './cove-shore'
 
 type Point = [number, number, number]
@@ -28,37 +29,46 @@ function point(bay: number, u: number, v: number, y: number): Point {
 function cloth(bay: number, u: number, v: number): Point {
   const ridge = mix(crest[bay], crest[bay+1], u), eave = mix(edge[bay], edge[bay+1], u)
   const belly = Math.sin(Math.PI*v) * (0.072+0.048*Math.sin(Math.PI*u))
+  // Tension is strongest at the header and the posts. Bias folds deepen
+  // between sewn stripes, then reach the loose scalloped edge.
+  const apronSag = 0.043*Math.sin(Math.PI*u)*Math.sin(Math.PI*v/2)
+  const bias = 12*Math.PI*u+2.1*v+1.1*Math.sin(2*Math.PI*u+0.55*bay)
+  const folds = 0.015*Math.sin(Math.PI*u)*Math.sin(Math.PI*v/2)*Math.sin(bias)
   const tip = point(bay,u,0.82,eave)
-  return [tip[0],mix(ridge,eave,v)-belly-0.037*Math.sin(Math.PI*u),mix(auctionFront+0.053,tip[2],v)]
+  return [tip[0],mix(ridge,eave,v)-belly-apronSag+folds,mix(auctionFront+0.053,tip[2],v)]
 }
 
 function makeAwning(mesh: HarborMesh, bay: number) {
   const under = (p: Point, drop = 0.012): Point => [p[0], p[1]-drop, p[2]]
   const stripes = bay === 0 ? [indigo,ivory,indigo,ivory,indigo] : [madder,ivory,madder,ivory,madder]
+  const top = (u: number,v: number) => cloth(bay,u,v)
+  const back = (u: number,v: number) => under(top(u,v))
+  // A continuous linen chart follows the original bolts across the canopy;
+  // each triangle used to rotate the weave along its own longest edge.
+  const weave = (u: number,v: number): [number,number] => [1.65*u+0.35*bay,1.4*v]
   for (let i = 0; i < stripes.length; i++) {
     const l = i/stripes.length, r = (i+1)/stripes.length, mat = stripes[i]
-    for (let j = 0; j < 5; j++) {
-      const a = cloth(bay,l,j/5), b = cloth(bay,r,j/5), c = cloth(bay,r,(j+1)/5), d = cloth(bay,l,(j+1)/5)
-      mesh.face(mat,[a,b,c],[0,1,0])
-      mesh.face(mat,[a,c,d],[0,1,0])
-      mesh.face(mat,[under(a),under(b),under(c)],[0,-1,0])
-      mesh.face(mat,[under(a),under(c),under(d)],[0,-1,0])
+    for (let col=0; col<8; col++) for (let j = 0; j < 10; j++) {
+      const u = mix(l,r,col/8), w = mix(l,r,(col+1)/8), v = j/10, next = (j+1)/10
+      curvedPanel(mesh,mat,top,u,w,v,next,[0,1,0],weave)
+      curvedPanel(mesh,mat,back,u,w,v,next,[0,-1,0],weave)
+      const a = top(u,v), b = top(w,v), c = top(w,next), d = top(u,next)
       if (j === 0) mesh.face(mat,[a,b,under(b),under(a)],[0,0,-1])
-      if (j === 4) mesh.face(mat,[d,c,under(c),under(d)],[0,0,1])
-      if (i === 0) mesh.face(mat,[a,d,under(d),under(a)],[-1,0,0])
-      if (i === stripes.length-1) mesh.face(mat,[b,c,under(c),under(b)],[1,0,0])
+      if (j === 9) mesh.face(mat,[d,c,under(c),under(d)],[0,0,1])
+      if (i === 0 && col === 0) mesh.face(mat,[a,d,under(d),under(a)],[-1,0,0])
+      if (i === stripes.length-1 && col === 7) mesh.face(mat,[b,c,under(c),under(b)],[1,0,0])
     }
     // The cut scallops have a contrasting sewn binding and real thickness.
-    for (let j = 0; j < 4; j++) {
-      const u = mix(l,r,j/4), w = mix(l,r,(j+1)/4)
+    for (let j = 0; j < 8; j++) {
+      const u = mix(l,r,j/8), w = mix(l,r,(j+1)/8)
       const a = cloth(bay,u,1), b = cloth(bay,w,1)
       const bottom = (p: Point, t: number): Point => [p[0],p[1]-0.058-0.066*Math.sin(Math.PI*t),p[2]+0.008]
-      const c = bottom(b,(j+1)/4), d = bottom(a,j/4)
+      const c = bottom(b,(j+1)/8), d = bottom(a,j/8)
       const inner = (p: Point): Point => [p[0],p[1],p[2]-0.012]
       mesh.face(mat,[a,b,c,d],[0,0,1])
       mesh.face(mat,[inner(a),inner(b),inner(c),inner(d)],[0,0,-1])
       if (i === 0 && j === 0) mesh.face(mat,[a,d,inner(d),inner(a)],[-1,0,0])
-      if (i === stripes.length-1 && j === 3) mesh.face(mat,[b,c,inner(c),inner(b)],[1,0,0])
+      if (i === stripes.length-1 && j === 7) mesh.face(mat,[b,c,inner(c),inner(b)],[1,0,0])
       mesh.beam(ochre,d,c,0.014,0.017)
     }
   }
@@ -74,15 +84,17 @@ function rolledAwning(mesh: HarborMesh) {
     const r = 0.078 - 0.025*(Math.exp(-((u-0.23)**2)/0.0012)+Math.exp(-((u-0.75)**2)/0.0012))
     return [t[0],t[1]+r*Math.cos(angle),t[2]+r*Math.sin(angle)]
   }
+  const sides = 24
+  const cylinder = (u:number,v:number) => ring(u,v*2*Math.PI)
   for (let j = 0; j < rings.length-1; j++) {
     const mat = j === 2 || j === 7 ? 'hemp rope' : j%2 === 0 ? indigo : ivory
-    for (let k = 0; k < 10; k++) {
-      const a = 2*Math.PI*k/10, b = 2*Math.PI*(k+1)/10
-      mesh.face(mat,[ring(rings[j],a),ring(rings[j+1],a),ring(rings[j+1],b),ring(rings[j],b)],
-        [0,Math.cos((a+b)/2),Math.sin((a+b)/2)])
+    for (let k = 0; k < sides; k++) {
+      const angle = 2*Math.PI*(k+0.5)/sides
+      curvedPanel(mesh,mat,cylinder,rings[j],rings[j+1],k/sides,(k+1)/sides,
+        [0,Math.cos(angle),Math.sin(angle)],(u,v)=>[1.65*u,0.53*v])
     }
   }
-  for (const end of [0,1]) mesh.face(indigo,Array.from({length:10},(_,k)=>ring(end,k*2*Math.PI/10)),[end ? 1 : -1,0,0])
+  for (const end of [0,1]) mesh.face(indigo,Array.from({length:sides},(_,k)=>cylinder(end,k/sides)),[end ? 1 : -1,0,0])
   for (const u of [0.23,0.75]) {
     const p = ring(u,Math.PI/2)
     mesh.beam('hemp rope',p,[p[0]+0.018,p[1]-0.18,p[2]+0.015],0.016,0.016)

@@ -199,6 +199,77 @@ function noise(u,v,nx,ny) {
   return mix(mix(lattice(ix,iy),lattice(xn,iy),a),mix(lattice(ix,yn),lattice(xn,yn),a),b)
 }
 
+// The oxidized layer has its own dielectric color and masks the conductor.
+// Color is authored in linear RGB. Only its PNG receives an sRGB transfer.
+const tint = (a,b,t) => a.map((c,i) => mix(c,b[i],t))
+const linearToSrgb = c => c <= 0.0031308 ? c*12.92 : 1.055*c**(1/2.4)-0.055
+
+function zincCrystal(u,v) {
+  // Wrapped Voronoi grains give the galvanized sheet a quiet spangle.
+  const x = u*25, y = v*22, ix = Math.floor(x), iy = Math.floor(y)
+  let best = Infinity, shade = 0
+  for (let j=-1; j<=1; j++) for (let i=-1; i<=1; i++) {
+    const col = mod(ix+i,25), row = mod(iy+j,22)
+    const dx = ix+i+0.12+0.76*lattice(col,row)-x
+    const dy = iy+j+0.12+0.76*lattice(col+47,row)-y
+    const distance = dx*dx+dy*dy
+    if (distance < best) { best=distance; shade=lattice(col,row+39) }
+  }
+  return shade
+}
+
+const metals = {
+  'patinated-copper'(u,v) {
+    const grain = noise(u,v,62,59), broad = noise(u,v,4,5)
+    const veins = noise(u + 0.043*broad,v,19,11)
+    const deposit = 0.53*broad + 0.28*noise(u,v,10,13) + 0.19*veins
+    const oxide = smooth(0.29,0.51,deposit)
+    const bloom = smooth(0.47,0.74,deposit+0.14*(veins-0.5))
+    const substrate = tint([0.34,0.135,0.072],[0.76,0.37,0.20],smooth(0.22,0.72,veins))
+    const patina = tint([0.087,0.20,0.155],[0.22,0.46,0.38],bloom)
+    return {color:tint(substrate,patina,oxide), height:0.11*oxide+0.12*bloom+0.04*grain,
+      roughness:mix(0.29+0.13*veins,0.55+0.21*bloom,oxide), metallic:mix(0.93,0.055,oxide)}
+  },
+  'weathered-brass'(u,v) {
+    const brush = noise(u,v,5,113), grain = noise(u,v,58,49)
+    const tarnish = smooth(0.48,0.74,0.51*noise(u,v,5,6)+0.34*noise(u,v,14,16)+0.15*grain)
+    const gold = tint([0.72,0.49,0.20],[0.86,0.64,0.32],brush)
+    return {color:tint(gold,[0.29,0.193,0.09],tarnish), height:0.065*brush+0.035*grain+0.055*tarnish,
+      roughness:mix(0.28+0.08*brush,0.51+0.08*grain,tarnish), metallic:mix(0.96,0.30,tarnish)}
+  },
+  'forged-iron'(u,v) {
+    const grain = noise(u,v,76,71), scale = noise(u,v,17,12)
+    const rust = smooth(0.56,0.77,0.49*noise(u,v,6,7)+0.37*scale+0.14*grain)
+    const worn = smooth(0.42,0.77,0.65*noise(u,v,4,5)+0.35*scale)
+    const iron = tint([0.083,0.093,0.09],[0.44,0.45,0.43],worn)
+    const oxide = tint([0.185,0.065,0.029],[0.31,0.114,0.052],grain)
+    return {color:tint(iron,oxide,rust), height:0.19*scale+0.13*rust+0.072*grain,
+      roughness:mix(0.52-0.19*worn,0.74+0.09*grain,rust), metallic:mix(0.50+0.45*worn,0.025,rust)}
+  },
+  'rolled-zinc'(u,v) {
+    const grain = zincCrystal(u,v), roll = noise(u,v,5,86)
+    const bloom = smooth(0.44,0.75,0.54*noise(u,v,6,8)+0.31*noise(u,v,14,15)+0.15*roll)
+    const zinc = tint([0.39,0.44,0.44],[0.53,0.57,0.57],grain)
+    return {color:tint(zinc,[0.41,0.43,0.39],bloom), height:0.032*grain+0.052*roll+0.094*bloom,
+      roughness:mix(0.43+0.13*grain,0.66+0.095*roll,bloom), metallic:mix(0.88,0.085,bloom)}
+  },
+}
+
+function bakeMetal(name, sample) {
+  const w=512, color=Buffer.alloc(3*w*w), packed=Buffer.alloc(3*w*w), height=new Float32Array(w*w)
+  for (let y=0; y<w; y++) for (let x=0; x<w; x++) {
+    const i=y*w+x, s=sample((x+0.5)/w,1-(y+0.5)/w)
+    height[i]=s.height
+    for (let c=0; c<3; c++) color[3*i+c]=byte(linearToSrgb(s.color[c]))
+    packed[3*i]=255
+    packed[3*i+1]=byte(s.roughness)
+    packed[3*i+2]=byte(s.metallic)
+  }
+  write(name+'-color',w,w,3,color)
+  write(name+'-normal',w,w,3,heightNormals(height,w,w,1.45))
+  write(name+'-mr',w,w,3,packed)
+}
+
 // Each prototype describes a surface the project modeled. UVs on ropes and
 // beams run along U. Shells and blades have their own radial/longitudinal UVs.
 const surfaces = {
@@ -246,25 +317,17 @@ const surfaces = {
     const ring = 0.5 + 0.5*Math.cos(tau*(18*r + 0.12*ribs))
     return [smooth(0.025,0.12,r)*(0.11*ring+0.08*ribs), 0.79+0.16*ring]
   },
-  fittings(u,v) {
-    const patina = smooth(0.38,0.83,0.7*noise(u,v,9,9)+0.3*noise(u,v,28,28))
-    const brush = noise(u,v,8,96)
-    return [0.085*patina+0.058*brush, 0.64+0.27*patina+0.065*brush, 0.98-0.69*patina]
-  },
 }
 
 function makeSurface(stem, scale) {
-  const w = 256, height = new Float32Array(w*w), packed = stem === 'fittings'
-  const channels = packed ? 3 : 1, surface = Buffer.alloc(channels*w*w)
+  const w = 256, height = new Float32Array(w*w), surface = Buffer.alloc(w*w)
   for (let y=0; y<w; y++) for (let x=0; x<w; x++) {
-    const i=y*w+x, [h, rough, metal] = surfaces[stem]((x+0.5)/w,1-(y+0.5)/w)
+    const i=y*w+x, [h, rough] = surfaces[stem]((x+0.5)/w,1-(y+0.5)/w)
     height[i]=h
-    if (packed) {
-      surface[3*i]=255; surface[3*i+1]=byte(rough); surface[3*i+2]=byte(metal)
-    } else surface[i]=byte(rough)
+    surface[i]=byte(rough)
   }
   write(stem+'-normal',w,w,3,heightNormals(height,w,w,scale))
-  write(stem+(packed ? '-mr' : '-roughness'),w,w,channels,surface)
+  write(stem+'-roughness',w,w,1,surface)
 }
 
 mkdirSync(target,{recursive:true})
@@ -280,9 +343,10 @@ photoDetail('sailcloth',join(root,'lug-sailcloth.png'),256,0.29)
 photoDetail('linen',join(root,'market-linen.png'),192,0.32)
 photoDetail('stone',join(root,'quay-limestone.png'),256,0.36,{roughness:false})
 for (const [name,scale] of Object.entries({
-  rope:0.86, grass:2.5, glass:0.8, enamel:1.65, fish:0.9, cork:1.45, shell:1.9, fittings:1.9,
+  rope:0.86, grass:2.5, glass:0.8, enamel:1.65, fish:0.9, cork:1.45, shell:1.9,
   'fired-clay':1.65, 'sea-star':1.1,
 })) makeSurface(name,scale)
+for (const [name,sample] of Object.entries(metals)) bakeMetal(name,sample)
 
 // The existing water normal atlas already describes the direction of capillary
 // ripples. Accumulated unresolved slopes broaden the lobe in rougher patches.

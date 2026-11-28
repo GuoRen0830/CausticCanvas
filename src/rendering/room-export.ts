@@ -9,6 +9,8 @@ import frameShader from './shaders/beam-common.wgsl?raw'
 import roomRadiance from './shaders/room-radiance.wgsl?raw'
 import exportResolve from './shaders/export-resolve.wgsl?raw'
 
+export type ProjectionMode = 'face' | 'continuous'
+
 interface ExportRoom {
   geometry: SceneGeometry
   opticalToWorld: Mat4
@@ -28,6 +30,7 @@ interface ExportRequest {
   height: number
   viewProjection: Mat4
   signal: AbortSignal
+  projectionMode?: ProjectionMode
   onProgress?: (fraction: number, stage?: string) => void
   tileSize?: number
 }
@@ -89,7 +92,8 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
   try {
     onProgress?.(0, 'Preparing light transport')
     const transport = own(await createExportTransport(device, room.result.beams, hits.triangles, hits.nodes,
-      room.colorFilter, signal, fraction => onProgress?.(0.2 * fraction, 'Preparing light transport')))
+      room.colorFilter, signal, fraction => onProgress?.(0.2 * fraction, 'Preparing light transport'),
+      { projectionMode: request.projectionMode ?? 'continuous', relativeIOR: room.relativeIOR }))
     signal.throwIfAborted()
     const materialLighting = !!room.geometry.materials?.size
     const frame = own(createBeamFrame(device, room.opticalToWorld, 'Export beam frame'))
@@ -168,7 +172,8 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
         signal.throwIfAborted()
         const resolve = device.createCommandEncoder({ label: 'Export tile resolve' })
         const pathGroup = paths ? paths.prepare(resolve, color, targets.depth, frame.localVP, frame.inverseLocalVP,
-          room.result, transport.offsets, room.incidentIrradiance, room.relativeIOR, false, room.colorFilter) : noPaths!
+          room.result, transport.offsets, room.incidentIrradiance, room.relativeIOR, false, room.colorFilter, 0,
+          transport.cornerView) : noPaths!
         const pass = resolve.beginRenderPass({ colorAttachments: [cleared(resolvedView)] })
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, group)

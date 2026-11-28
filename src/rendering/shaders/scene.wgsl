@@ -43,7 +43,7 @@ struct VertexInput {
 }
 
 struct VertexOutput {
-  @builtin(position) clipPosition: vec4<f32>,
+  @invariant @builtin(position) clipPosition: vec4<f32>,
   @location(0) localNormal: vec3<f32>,
   @location(1) color: vec3<f32>,
   @location(2) @interpolate(flat) isFloor: f32,
