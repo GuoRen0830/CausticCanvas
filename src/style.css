@@ -55,8 +55,12 @@ body {
   cursor: grab;
 }
 
-#gpu-canvas.is-orbiting {
+#gpu-canvas.is-navigating {
   cursor: grabbing;
+}
+
+#gpu-canvas:focus-visible {
+  outline-offset: -2px;
 }
 
 #topbar {
@@ -645,8 +649,7 @@ input[role='switch']:checked::before {
   cursor: wait;
 }
 
-/* Kept in the DOM for main.ts, but not shown. */
-#camera-help,
+/* The scene picker shows the credit in its tooltip. */
 #scene-credit {
   display: none !important;
 }
@@ -725,10 +728,6 @@ input[role='switch']:checked::before {
     left: 16px;
     right: 16px;
     bottom: 54px;
-  }
-
-  #camera-help {
-    display: none;
   }
 }
 

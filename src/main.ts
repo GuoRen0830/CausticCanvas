@@ -8,7 +8,7 @@ import { bundledScenes, defaultScene, readBundledScene, type BundledScene } from
 import { readObjAsset } from './geometry/obj-materials'
 import type { CoveSourceState } from './geometry/cove-source-textures'
 import { placeObjOnReceiver } from './geometry/place-obj'
-import { createOrbitCamera, type OrbitCameraOptions, type OrbitPose } from './rendering/orbit-camera'
+import { createFreeCamera, type CameraFraming, type CameraPose } from './rendering/free-camera'
 import { roomViewport } from './rendering/room-viewport'
 import { buildSceneGeometry, type SceneMapSlot, type SceneMaterial } from './rendering/scene-mesh'
 import type { BeamView } from './rendering/beam-renderer'
@@ -36,7 +36,8 @@ interface SessionRecovery {
   files: File[]
   drawing?: DrawingSnapshot
   view: BeamView
-  pose?: OrbitPose
+  roomPose?: CameraPose
+  debugPose?: CameraPose
   recolor?: boolean
 }
 
@@ -111,7 +112,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   let active: SceneSession | undefined
   let frameLoop: ReturnType<typeof createFrameLoop> | undefined
   let pad: ReturnType<typeof createDrawingPad> | undefined
-  let camera: ReturnType<typeof createOrbitCamera> | undefined
+  let camera: ReturnType<typeof createFreeCamera> | undefined
   let hasTarget = false, optimizationDone = false, switching = false
   let runStarted = 0, runTimer: number | undefined
   let activeLabel = '', activePreset: BundledScene | undefined
@@ -202,7 +203,8 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   function fail(error: unknown, message = 'Rendering stopped.') {
     if (events.signal.aborted) return
     const snapshot: SessionRecovery = activeFiles && pad ? {
-      ...activeFiles, drawing: pad.snapshot(), pose: camera?.currentPose(), view: currentView,
+      ...activeFiles, drawing: pad.snapshot(), view: currentView,
+      roomPose: camera?.savedPose(roomFraming), debugPose: camera?.savedPose(sceneFraming),
       recolor: recolor.getAttribute('aria-pressed') === 'true',
     } : recovery ?? { source: initialScene, files: [], view: initialView }
     lifetime.abort()
@@ -216,13 +218,12 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   if (!previewContext) throw new Error('Failed to create caustic canvas context.')
   const { receiver, lens } = config
   previewContext.configure({ device, format, alphaMode: 'opaque' })
-  const defaultFraming: OrbitCameraOptions = {
+  const defaultFraming: CameraFraming = {
     target: [0, (receiver.z - lens.thickness) / 2, 0],
     size: [lens.sizeX, receiver.z, lens.sizeY],
   }
   let roomFraming = defaultFraming, sceneFraming = defaultFraming
-  let currentFraming = defaultFraming
-  camera = createOrbitCamera(canvas, defaultFraming, () => frameLoop?.requestFrame())
+  camera = createFreeCamera(canvas, defaultFraming, () => frameLoop?.requestFrame())
   const viewportTransform = mat4.identity()
 
   function composition() {
@@ -300,11 +301,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     debugControl.hidden = !debug
     roomOptions.hidden = debug
     updateMaterialLegend()
-    const framing = usesRoomFraming(mode) ? roomFraming : sceneFraming
-    if (currentFraming !== framing) {
-      camera!.frame(framing)
-      currentFraming = framing
-    }
+    camera!.frame(usesRoomFraming(mode) ? roomFraming : sceneFraming)
     for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === (debug ? 'debug' : mode)))
     frameLoop?.requestFrame()
   }
@@ -441,7 +438,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
         mesh: asset.mesh, receiverFloor: source !== 'smugglers-cove',
       })
       geometry.materials = asset.materials
-      const framing: OrbitCameraOptions = {
+      const framing: CameraFraming = {
         target: [0, bounds.height / 2, 0], size: [fitted.sizeX, bounds.height, fitted.sizeY],
       }
       const { mesh } = geometry
@@ -536,7 +533,8 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       sceneSelect.title = activePreset ? credit.textContent : ''
       if (view !== 'lit') beamSelect.value = view
       changeView(view)
-      if (saved?.pose) camera!.restorePose(saved.pose)
+      if (saved?.roomPose) camera!.restorePose(saved.roomPose, roomFraming)
+      if (saved?.debugPose) camera!.restorePose(saved.debugPose, sceneFraming)
       activeLabel = name
       sceneStatus.textContent = [...warnings].join(' ')
       status.textContent = ''

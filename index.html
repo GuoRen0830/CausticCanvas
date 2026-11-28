@@ -11,8 +11,10 @@
       <section id="viewport">
         <canvas
           id="gpu-canvas"
-          aria-label="Interactive scene preview"
+          tabindex="0"
+          aria-label="Scene camera"
           aria-describedby="camera-help"
+          title="Drag to look · WASD to move · Q/E down/up · Shift to fly faster · Right-drag to pan · Scroll to fly · Double-click to reset"
         ></canvas>
       </section>
 
@@ -132,7 +134,12 @@
       </div>
 
       <footer id="footnote">
-        <p id="camera-help">Drag to look around · Scroll to zoom · Double-click to reset</p>
+        <p id="camera-help" hidden>
+          Click or focus the scene to fly. Drag to look around. Use W and S to fly forward and back,
+          A and D to move sideways, and Q and E to move down and up. Hold Shift to fly faster.
+          Right-drag to pan or scroll to move forward and back. On touchscreens, drag to look,
+          slide two fingers to pan, or pinch to move forward and back. Double-click to return to the starting view.
+        </p>
         <p id="scene-status" role="status"></p>
         <button id="restore-textures" type="button" title="Download and cache the missing original Poly Haven textures" hidden>Load original maps</button>
         <a id="scene-credit" target="_blank" rel="noopener" hidden></a>
