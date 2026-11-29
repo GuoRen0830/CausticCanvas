@@ -9,6 +9,7 @@ import { readObjAsset } from './geometry/obj-materials'
 import type { CoveSourceState } from './geometry/cove-source-textures'
 import { placeObjOnReceiver } from './geometry/place-obj'
 import { createFreeCamera, type CameraFraming, type CameraPose } from './rendering/free-camera'
+import { isAnimated, lookPresets, plainLook, type LookPreset, type ShowcaseLook } from './rendering/showcase-look'
 import { roomViewport } from './rendering/room-viewport'
 import { buildSceneGeometry, type SceneMapSlot, type SceneMaterial } from './rendering/scene-mesh'
 import type { BeamView } from './rendering/beam-renderer'
@@ -319,6 +320,54 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       changeView((button.dataset.view === 'debug' ? beamSelect.value : button.dataset.view) as BeamView)
     }, events)
   }
+  // Effects only restyle the picture; the glass and its training are untouched.
+  const lookButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('#look-presets button[data-look]'))
+  const lookInputs = Array.from(document.querySelectorAll<HTMLInputElement>('#look-panel input[data-look-key]'))
+  const orbitButton = element('look-orbit', 'button')
+  let look: ShowcaseLook = { ...plainLook }
+  let orbiting = false, animationFrame: number | undefined, lastTick = 0
+
+  function animate(now: number) {
+    animationFrame = undefined
+    if (events.signal.aborted) return
+    const elapsed = Math.min(0.1, (now - lastTick) / 1000)
+    lastTick = now
+    // The camera keeps still while an export reads its framing.
+    if (orbiting && !exportJob) camera!.orbit(0.15 * elapsed)
+    else frameLoop?.requestFrame()
+    keepAnimating()
+  }
+  function keepAnimating() {
+    if (animationFrame !== undefined || !(orbiting || isAnimated(look))) return
+    lastTick = performance.now()
+    animationFrame = requestAnimationFrame(animate)
+  }
+  function applyLook(next: ShowcaseLook, preset?: LookPreset) {
+    look = next
+    for (const input of lookInputs) input.value = String(look[input.dataset.lookKey as keyof ShowcaseLook])
+    for (const button of lookButtons) button.setAttribute('aria-pressed', String(button.dataset.look === preset))
+    active?.setLook(look)
+    frameLoop?.requestFrame()
+    keepAnimating()
+  }
+  for (const button of lookButtons) {
+    const preset = button.dataset.look as LookPreset
+    button.addEventListener('click', () => applyLook({ ...lookPresets[preset] }, preset), events)
+  }
+  for (const input of lookInputs) {
+    input.addEventListener('input', () => {
+      applyLook({ ...look, [input.dataset.lookKey as keyof ShowcaseLook]: Number(input.value) })
+    }, events)
+  }
+  orbitButton.addEventListener('click', () => {
+    orbiting = !orbiting
+    orbitButton.setAttribute('aria-pressed', String(orbiting))
+    keepAnimating()
+  }, events)
+  lifetime.signal.addEventListener('abort', () => {
+    if (animationFrame !== undefined) cancelAnimationFrame(animationFrame)
+  }, { once: true })
+
   clearButton.addEventListener('click', () => pad?.clear(), events)
   undoButton.addEventListener('click', () => pad?.undo(), events)
   brushSize.addEventListener('input', () => pad?.setBrush(Number(brushSize.value)), events)
@@ -472,6 +521,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
         if (events.signal.aborted) return
         candidate.setMaterialsEnabled(roomMaterials.checked)
         candidate.setLightPathsVisible(lightPaths.checked)
+        candidate.setLook(look)
         // Include G-buffer allocation and first-hit splatting in the same validation scope.
         device.queue.submit([drawSceneFrame(candidate, 0, 'lit').commands])
         await device.queue.onSubmittedWorkDone()

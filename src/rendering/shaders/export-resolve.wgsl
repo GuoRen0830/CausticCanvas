@@ -32,6 +32,7 @@ override showPaths: bool = false;
 @fragment
 fn resolveExport(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   let corner = vec2i(frag.xy) * 2;
+  let aspect = tile.z / tile.w;
   var radiance = vec3f(0);
   var peak = 0.0;
   for (var y = 0; y < 2; y++) {
@@ -41,11 +42,13 @@ fn resolveExport(@builtin(position) frag: vec4f) -> @location(0) vec4f {
       if (showPaths) {
         let fog = textureLoad(exportFog, pixel, 0).rgb;
         peak = max(peak, max(fog.r, max(fog.g, fog.b)));
-        sample = withLightPaths(sample, fog, textureLoad(exportGlass, pixel, 0));
+        let uv = (tile.xy + (vec2f(pixel) + 0.5) * 0.5) / tile.zw;
+        sample = withLightPaths(sample, fog, textureLoad(exportGlass, pixel, 0), uv, aspect);
       }
       radiance += sample;
     }
   }
-  let color = present(filmic((0.9 * 0.25) * radiance));
+  let uv = (tile.xy + frag.xy) / tile.zw;
+  let color = present(gradeColor(filmic((0.9 * 0.25) * radiance), uv));
   return vec4f(color.rgb + airDither(tile.xy + frag.xy, peak), color.a);
 }

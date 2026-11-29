@@ -2,6 +2,7 @@ import type { Mat4 } from 'wgpu-matrix'
 import type { TriangleBeamField } from '../contracts'
 import type { ProjectionMode } from './room-export'
 import { createCornerProjection } from './corner-projection'
+import { frameWords } from './beam-frame'
 import cornerRay from './shaders/corner-ray.wgsl?raw'
 import cornerRead from './shaders/corner-projection-read.wgsl?raw'
 import cornerSource from './shaders/export-corners.wgsl?raw'
@@ -106,7 +107,7 @@ export async function createExportTransport(
     const gpuBounds = allocate('Export receiver bounds', blocks * 32, S | GPUBufferUsage.COPY_SRC, true)
     const readback = allocate('Export bounds readback', gpuBounds.size, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ, true)
     const uniform = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-    const lensParams = allocate('Export tracing lens', 176, uniform, true)
+    const lensParams = allocate('Export tracing lens', 4 * frameWords, uniform, true)
     const batch = allocate('Export tracing batch', 16, uniform, true)
     const offsets = lens.offsetBuffer ?? allocate('Zero export lens offsets', lens.columns * lens.rows * 8, S)
     let cornerView: GPUTextureView | undefined
@@ -129,7 +130,7 @@ export async function createExportTransport(
     allocationScopeOpen = false
     const allocationError = await device.popErrorScope()
     if (allocationError) throw new Error('Insufficient GPU memory for the export light transport.')
-    const data = new Float32Array(44)
+    const data = new Float32Array(frameWords)
     const words = new Uint32Array(data.buffer)
     words.set([lens.columns, lens.rows], 32)
     data.set([lens.sizeX, lens.sizeY], 34)

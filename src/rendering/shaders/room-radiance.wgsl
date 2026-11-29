@@ -56,11 +56,84 @@ fn environmentPbr(base: vec3f, n: vec3f, v: vec3f, roughness: f32, metallic: f32
     + envF * mix(0.35,1.0,mix(reflectedSky,0.5,roughness*roughness)));
 }
 
-fn withLightPaths(base: vec3f, fog: vec3f, overlay: vec4f) -> vec3f {
+// Rotate a colour about the grey axis; white light stays white.
+fn hueTurn(color: vec3f, turns: f32) -> vec3f {
+  let angle = 6.2831853 * turns;
+  let k = vec3f(0.57735027);
+  let c = cos(angle);
+  return color * c + cross(k, color) * sin(angle) + k * dot(k, color) * (1.0 - c);
+}
+
+fn rainbow(t: f32) -> vec3f {
+  return clamp(abs(fract(t + vec3f(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, vec3f(0), vec3f(1));
+}
+
+fn lookPulse() -> f32 {
+  return 1.0 + 0.5 * frame.lookMotion.y * sin(1.7 * frame.look.w);
+}
+
+// Styled air light. With the plain look this returns its input unchanged.
+fn styleAir(air: vec3f, uv: vec2f) -> vec3f {
+  var light = air * (frame.look.x * lookPulse());
+  if (frame.look.z != 0.0) { light = max(hueTurn(light, frame.look.z * frame.look.w), vec3f(0)); }
+  let prism = frame.lookMotion.x;
+  if (prism > 0.0) {
+    let level = dot(light, vec3f(0.2126, 0.7152, 0.0722));
+    let sweep = rainbow(2.4 * uv.x + 0.9 * uv.y - 0.08 * frame.look.w);
+    light = mix(light, 1.8 * level * sweep, prism);
+  }
+  return light;
+}
+
+fn hash22(p: vec2f) -> vec2f {
+  var q = fract(p * vec2f(0.1031, 0.1030));
+  q += dot(q, q.yx + 33.33);
+  return fract((q.xx + q.yx) * q.yx);
+}
+
+// Dust drifting through the beams. Motes are placed on a grid measured in
+// image heights, so a large export shows the same motes as the window.
+fn dustMotes(uv: vec2f, aspect: f32, air: vec3f) -> vec3f {
+  let amount = frame.look.y;
+  let peak = max(air.r, max(air.g, air.b));
+  if (amount <= 0.0 || peak <= 1e-5) { return vec3f(0); }
+  let t = frame.look.w;
+  var sum = 0.0;
+  for (var layer = 0; layer < 3; layer++) {
+    let depth = f32(layer);
+    let cells = 60.0 + 38.0 * depth;
+    var p = vec2f(uv.x * aspect, uv.y) * cells;
+    p.y += t * (0.35 + 0.2 * depth);
+    p.x += 0.4 * sin(0.3 * t + depth);
+    let cell = floor(p);
+    let h = hash22(cell + 19.7 * depth);
+    if (fract(h.x * 7.13 + h.y * 3.71) < 0.5) { continue; }
+    let wander = 0.18 * vec2f(sin(0.8 * t + 6.3 * h.x), cos(0.6 * t + 6.3 * h.y));
+    let d = length(p - (cell + 0.25 + 0.5 * h + wander));
+    let radius = 0.05 + 0.07 * h.y;
+    let twinkle = 0.55 + 0.45 * sin(t * (1.3 + 2.2 * h.y) + 40.0 * h.x);
+    sum += twinkle * (1.0 - smoothstep(0.35 * radius, radius, d));
+  }
+  return amount * sum * (air / peak) * min(8.0 * peak, 1.6);
+}
+
+fn withLightPaths(base: vec3f, fog: vec3f, overlay: vec4f, uv: vec2f, aspect: f32) -> vec3f {
   // Roll off the concentrated airborne light independently of the surface.
   let peak = max(fog.r, max(fog.g, fog.b));
-  let air = fog / (1.0 + peak / 0.34);
-  return (base + lampColor * air) * (1.0 - overlay.a) + overlay.rgb;
+  let air = styleAir(fog / (1.0 + peak / 0.34), uv);
+  return (base + lampColor * (air + dustMotes(uv, aspect, air))) * (1.0 - overlay.a) + overlay.rgb;
+}
+
+// Display-space finish: vignette, slight contrast and a split tone.
+fn gradeColor(color: vec3f, uv: vec2f) -> vec3f {
+  let amount = frame.lookMotion.z;
+  if (amount <= 0.0) { return color; }
+  let d = uv - 0.5;
+  let vignette = 1.0 - 0.75 * smoothstep(0.25, 0.85, dot(d, d) * 2.2);
+  let level = dot(color, vec3f(0.2126, 0.7152, 0.0722));
+  let toned = mix(color * vec3f(0.92, 1.0, 1.08), color * vec3f(1.06, 1.0, 0.9), smoothstep(0.1, 0.6, level));
+  let contrast = clamp(mix(vec3f(level), toned, 1.12) * 1.04, vec3f(0), vec3f(1));
+  return mix(color, contrast * vignette, amount);
 }
 
 // Spatial dither within one sRGB code value, stable in final-image coordinates.

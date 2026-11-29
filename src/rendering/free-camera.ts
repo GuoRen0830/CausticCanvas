@@ -265,6 +265,17 @@ export function createFreeCamera(
       poses.set(options, copyPose(pose))
       onChange()
     },
+    // Turn the current view about a vertical axis through the scene centre, like a turntable.
+    orbit(angle: number) {
+      const pose = editablePose()
+      const [cx, , cz] = framing.target
+      const x = pose.position[0] - cx, z = pose.position[2] - cz
+      const c = Math.cos(angle), s = Math.sin(angle)
+      pose.position[0] = cx + x * c + z * s
+      pose.position[2] = cz - x * s + z * c
+      pose.yaw -= angle
+      onChange()
+    },
     frame(next: CameraFraming) {
       if (framing === next) return
       cancelInput()

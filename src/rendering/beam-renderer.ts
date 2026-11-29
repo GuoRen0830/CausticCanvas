@@ -5,6 +5,8 @@ import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
 import type { SceneSurfaceMode } from './scene-renderer'
 import { createRoomLightPaths } from './room-light-paths'
 import { createBeamFrame } from './beam-frame'
+import { createGlow } from './glow'
+import { plainLook, type ShowcaseLook } from './showcase-look'
 import apertureUV from './shaders/aperture-uv.wgsl?raw'
 import commonShader from './shaders/beam-common.wgsl?raw'
 import roomRadiance from './shaders/room-radiance.wgsl?raw'
@@ -35,6 +37,9 @@ export function createBeamRenderer(
   let exposure = initialExposure
   let environmentLight = 0, incidentIrradiance = 1
   let lightPathsVisible = true
+  let look: Readonly<ShowcaseLook> = plainLook
+  let glow: ReturnType<typeof createGlow> | undefined
+  let glowSource: GPUTexture | undefined
   let colorFilter: GPUTextureView | undefined
   let filterRevision = 0
   const frame = createBeamFrame(device, opticalToWorld, 'Beam frame')
@@ -175,6 +180,9 @@ export function createBeamRenderer(
     setLightPathsVisible(value: boolean) {
       lightPathsVisible = value
     },
+    setLook(value: Readonly<ShowcaseLook>) {
+      look = value
+    },
     setColorFilter(view: GPUTextureView | undefined, revision = 0) {
       if (colorFilter !== view) boundField = undefined
       colorFilter = view
@@ -205,7 +213,7 @@ export function createBeamRenderer(
       }
       const baseColorOnly = mode === 'lit' && !materialsEnabled
       frame.update(viewProjection, lens, output.width, output.height, modeId[mode],
-        { environmentLight, incidentIrradiance, exposure, colorFilter, materialsEnabled: !baseColorOnly })
+        { environmentLight, incidentIrradiance, exposure, colorFilter, materialsEnabled: !baseColorOnly, look })
 
       const targets = screenFor(output)
       const geometry = encoder.beginRenderPass({
@@ -247,16 +255,32 @@ export function createBeamRenderer(
         pathGroup = paths.prepare(encoder, output, targets.depthView, localVP, inverseLocalVP,
           result, offsets, incidentIrradiance, relativeIOR, training, colorFilter, filterRevision)
       }
+      // Glow needs the finished picture, so compose into a copy first.
+      const glowing = mode === 'lit' && look.glow > 0
+      if (glowing && (glowSource?.width !== output.width || glowSource.height !== output.height)) {
+        glowSource?.destroy()
+        glowSource = device.createTexture({
+          label: 'Room before glow', size: [output.width, output.height], format: canvasFormat,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        })
+      }
+      const composed = glowing ? glowSource!.createView() : output.createView()
       const show = encoder.beginRenderPass({
-        label: 'Display beam lighting', colorAttachments: [clear(output.createView())],
+        label: 'Display beam lighting', colorAttachments: [clear(composed)],
       })
       show.setPipeline(pathGroup ? roomComposite : composite)
       show.setBindGroup(0, targets.compositeGroup)
       if (pathGroup) show.setBindGroup(1, pathGroup)
       show.draw(3)
       show.end()
+      if (glowing) {
+        glow ??= createGlow(device, canvasFormat, canvasFormat)
+        glow.apply(encoder, glowSource!, composed, output.createView(), look.glow)
+      }
     },
     destroy() {
+      glow?.destroy()
+      glowSource?.destroy()
       paths?.destroy()
       screen?.destroy()
       frame.destroy()

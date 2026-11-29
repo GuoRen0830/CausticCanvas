@@ -11,6 +11,7 @@ import { createBeamRenderer, type BeamView } from './rendering/beam-renderer'
 import { createCausticDisplay } from './rendering/caustic-display'
 import type { SceneGeometry } from './rendering/scene-mesh'
 import { createSceneRenderer } from './rendering/scene-renderer'
+import { lookTime, plainLook, type ShowcaseLook } from './rendering/showcase-look'
 import type { renderRoomExport } from './rendering/room-export'
 import { createSimulation } from './simulation'
 
@@ -75,6 +76,7 @@ export async function createSceneSession(
     let filterRevision = 0, lastCalibration = -Infinity
     let colorFilter: GPUTextureView | undefined
     let lightPathsVisible = true
+    let look: Readonly<ShowcaseLook> = plainLook
     let materialsEnabled = true
     let roomExposure: number = config.rendering.causticExposure
     let evaluation: 'current' | 'previous' | 'missing' = 'current'
@@ -174,6 +176,10 @@ export async function createSceneSession(
       setMaterialsEnabled(value: boolean) {
         materialsEnabled = value
       },
+      setLook(value: Readonly<ShowcaseLook>) {
+        look = value
+        beams!.setLook(value)
+      },
       async exportImage(request: Parameters<typeof renderRoomExport>[2]) {
         const { renderRoomExport } = await import('./rendering/room-export')
         request.signal.throwIfAborted()
@@ -200,6 +206,7 @@ export async function createSceneSession(
           geometry, opticalToWorld, result, scene: scene!, exposure: roomExposure,
           environmentLight: config.rendering.environmentLight, incidentIrradiance: state.optics.incidentIrradiance,
           relativeIOR: state.optics.lensIOR / state.optics.outsideIOR, colorFilter, lightPathsVisible, materialsEnabled,
+          look, time: lookTime(),
         }, request)
       },
       render(encoder: GPUCommandEncoder, output: GPUTexture, preview: GPUTexture, vp: Mat4,

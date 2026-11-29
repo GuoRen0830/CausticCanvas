@@ -10,6 +10,10 @@ struct Frame {
   exposure: f32,
   renderFlags: u32,
   lensCenterZ: f32,
+  // Display look: haze, dust, hue cycle (turns per second), time in seconds.
+  look: vec4f,
+  // Prism blend, pulse amount, grade amount, unused.
+  lookMotion: vec4f,
 }
 
 // Fixed logarithmic scale relative to the incident lamp irradiance.

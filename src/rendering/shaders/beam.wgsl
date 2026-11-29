@@ -146,7 +146,8 @@ fn compositeFS(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   let surface = textureLoad(albedo, pixel, 0);
   if (surface.a < 0.5) {
     // Dark neutral backdrop, slightly lighter at the top, so the light stands out.
-    return present(vec3f(backdrop(uv)));
+    let sky = vec3f(backdrop(uv));
+    return present(select(sky, gradeColor(sky, uv), frame.mode == VIEW_LIT));
   }
 
   // Read the unfiltered irradiance so this view exposes sampling noise.
@@ -157,7 +158,7 @@ fn compositeFS(@builtin(position) frag: vec4f) -> @location(0) vec4f {
       return displayWorldNormal(unpack4x8snorm(textureLoad(sceneObject, pixel, 0).g).xyz);
     }
     case VIEW_ALBEDO: { return present(surface.rgb); }
-    case VIEW_LIT: { return present(filmic(0.9 * surfaceRadiance(pixel, surface))); }
+    case VIEW_LIT: { return present(gradeColor(filmic(0.9 * surfaceRadiance(pixel, surface)), uv)); }
     default: {}
   }
   let packed = textureLoad(sceneMaterial, pixel, 0).rg;

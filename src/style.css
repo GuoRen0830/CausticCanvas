@@ -462,6 +462,63 @@ h3 {
   gap: 8px;
 }
 
+#look-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+#look-orbit {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+#look-orbit[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--panel);
+}
+
+#look-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#look-presets button {
+  padding: 4px 9px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+#look-presets button[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--panel);
+}
+
+.look-sliders {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 10px;
+  align-items: center;
+}
+
+.look-sliders label {
+  display: contents;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.look-sliders input {
+  min-width: 0;
+  accent-color: var(--ink);
+}
+
 #caustic-status {
   margin: 0;
   color: var(--ink-faint);

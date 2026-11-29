@@ -2,6 +2,8 @@ import { mat4, type Mat4 } from 'wgpu-matrix'
 import type { ForwardResult } from '../contracts'
 import { createBeamFrame } from './beam-frame'
 import { createExportTransport } from './export-transport'
+import { glowImage } from './glow'
+import type { ShowcaseLook } from './showcase-look'
 import { createRoomLightPaths } from './room-light-paths'
 import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
 import type { createSceneRenderer } from './scene-renderer'
@@ -23,6 +25,9 @@ interface ExportRoom {
   colorFilter?: GPUTextureView
   lightPathsVisible: boolean
   materialsEnabled?: boolean
+  look?: Readonly<ShowcaseLook>
+  // Animated looks are frozen at this moment on the look clock.
+  time?: number
 }
 
 interface ExportRequest {
@@ -199,6 +204,10 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
       }
     }
     signal.throwIfAborted()
+    if (room.look && room.look.glow > 0) {
+      onProgress?.(1, 'Adding glow')
+      return await glowImage(device, image, room.look.glow, signal)
+    }
     return image
   } finally {
     for (const resource of resources.reverse()) resource.destroy()

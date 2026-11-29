@@ -94,6 +94,36 @@
             aria-label="Light reaching the scene, seen from the lamp"
           ></canvas>
         </section>
+        <section id="look-panel" aria-labelledby="look-title">
+          <div class="result-head">
+            <h3 id="look-title">Effects</h3>
+            <button id="look-orbit" class="quiet" type="button" aria-pressed="false"
+              title="Circle the camera slowly around the scene">Orbit</button>
+          </div>
+          <div id="look-presets" role="group" aria-label="Looks">
+            <button type="button" data-look="clean" aria-pressed="true">Clean</button>
+            <button type="button" data-look="cinematic" aria-pressed="false">Cinematic</button>
+            <button type="button" data-look="neon" aria-pressed="false">Neon</button>
+            <button type="button" data-look="prism" aria-pressed="false">Prism</button>
+            <button type="button" data-look="dream" aria-pressed="false">Dream</button>
+          </div>
+          <div class="look-sliders">
+            <label title="Light scattered in the air">Haze
+              <input data-look-key="haze" type="range" min="0" max="3" step="0.05" value="1" /></label>
+            <label title="Bloom around bright light">Glow
+              <input data-look-key="glow" type="range" min="0" max="2" step="0.05" value="0" /></label>
+            <label title="Dust drifting through the beams">Dust
+              <input data-look-key="dust" type="range" min="0" max="1.5" step="0.05" value="0" /></label>
+            <label title="Split the beams into a moving rainbow">Prism
+              <input data-look-key="prism" type="range" min="0" max="1" step="0.05" value="0" /></label>
+            <label title="Rotate the beam colours over time">Color cycle
+              <input data-look-key="cycle" type="range" min="0" max="0.3" step="0.01" value="0" /></label>
+            <label title="Let the lamp breathe">Pulse
+              <input data-look-key="pulse" type="range" min="0" max="1" step="0.05" value="0" /></label>
+            <label title="Vignette and colour grade">Grade
+              <input data-look-key="grade" type="range" min="0" max="1" step="0.05" value="0" /></label>
+          </div>
+        </section>
       </aside>
 
       <div id="view-controls">

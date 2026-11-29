@@ -44,11 +44,12 @@ fn roomPathsFS(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     base = surfaceRadiance(pixel, surface);
   } else {
     let sky = backdrop(uv);
-    if (all(fog == vec3f(0)) && all(overlay == vec4f(0))) { return present(vec3f(sky)); }
+    if (all(fog == vec3f(0)) && all(overlay == vec4f(0))) { return present(gradeColor(vec3f(sky), uv)); }
     base = vec3f(backdropRadiance(sky));
   }
   let peak = max(fog.r, max(fog.g, fog.b));
-  let color = present(filmic(0.9 * withLightPaths(base, fog, overlay)));
+  let aspect = frame.targetSize.x / frame.targetSize.y;
+  let color = present(gradeColor(filmic(0.9 * withLightPaths(base, fog, overlay, uv, aspect)), uv));
   if (encodeCanvas && peak > 0.0) {
     // Static, zero-centred dither below one sRGB code value removes display
     // contours in the faint air gradients without flicker or a history buffer.
