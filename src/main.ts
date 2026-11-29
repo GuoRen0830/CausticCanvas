@@ -4,6 +4,7 @@ import { config, incidentColumnHeight } from './config'
 import { initializeGPU } from './gpu/context'
 import { createDrawingPad, type DrawingSnapshot } from './ui/drawing-pad'
 import { createImageExport } from './ui/image-export'
+import { loadSession, saveSession } from './ui/session-store'
 import { bundledScenes, defaultScene, readBundledScene, type BundledScene } from './geometry/bundled-scenes'
 import { readObjAsset } from './geometry/obj-materials'
 import type { CoveSourceState } from './geometry/cove-source-textures'
@@ -40,6 +41,7 @@ interface SessionRecovery {
   roomPose?: CameraPose
   debugPose?: CameraPose
   recolor?: boolean
+  look?: ShowcaseLook
 }
 
 function offerRecovery(message: string, details: unknown, recovery: SessionRecovery) {
@@ -206,7 +208,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     const snapshot: SessionRecovery = activeFiles && pad ? {
       ...activeFiles, drawing: pad.snapshot(), view: currentView,
       roomPose: camera?.savedPose(roomFraming), debugPose: camera?.savedPose(sceneFraming),
-      recolor: recolor.getAttribute('aria-pressed') === 'true',
+      recolor: recolor.getAttribute('aria-pressed') === 'true', look,
     } : recovery ?? { source: initialScene, files: [], view: initialView }
     lifetime.abort()
     causticStatus.textContent = 'Computation stopped.'
@@ -385,7 +387,22 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       applyLook(next)
     }, events)
   }
-  applyLook(look, 'clean')
+  // Highlight a look only when every value still matches it.
+  const presetOf = (value: ShowcaseLook) => (Object.keys(lookPresets) as LookPreset[]).find(name =>
+    (Object.keys(plainLook) as (keyof ShowcaseLook)[]).every(key => lookPresets[name][key] === value[key]))
+  const restoredLook = recovery?.look ? { ...plainLook, ...recovery.look } : look
+  applyLook(restoredLook, presetOf(restoredLook))
+
+  window.addEventListener('pagehide', () => {
+    const scene = activeFiles?.source
+    if (typeof scene !== 'string' || !pad) return
+    saveSession({
+      scene, view: currentView, look,
+      roomPose: camera?.savedPose(roomFraming), debugPose: camera?.savedPose(sceneFraming),
+      recolor: recolor.getAttribute('aria-pressed') === 'true',
+      drawing: hasTarget ? pad.snapshot() : undefined,
+    })
+  }, events)
   orbitButton.addEventListener('click', () => {
     orbiting = !orbiting
     orbitButton.setAttribute('aria-pressed', String(orbiting))
@@ -739,4 +756,8 @@ function start(recovery?: SessionRecovery) {
   })
 }
 
-start()
+const stored = loadSession()
+start(stored && Object.hasOwn(bundledScenes, stored.scene) ? {
+  source: stored.scene as BundledScene, files: [], view: stored.view as BeamView, drawing: stored.drawing,
+  roomPose: stored.roomPose, debugPose: stored.debugPose, recolor: stored.recolor, look: stored.look,
+} : undefined)
