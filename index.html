@@ -97,8 +97,12 @@
         <section id="look-panel" aria-labelledby="look-title">
           <div class="result-head">
             <h3 id="look-title">Effects</h3>
-            <button id="look-orbit" class="quiet" type="button" aria-pressed="false"
-              title="Circle the camera slowly around the scene">Orbit</button>
+            <div class="look-actions">
+              <button id="look-orbit" class="quiet" type="button" aria-pressed="false"
+                title="Circle the camera slowly around the scene">Orbit</button>
+              <button id="look-record" class="quiet" type="button" aria-pressed="false"
+                title="Record the scene view as a video">Record</button>
+            </div>
           </div>
           <div id="look-presets" role="group" aria-label="Looks">
             <button type="button" data-look="clean" aria-pressed="true">Clean</button>
@@ -107,22 +111,54 @@
             <button type="button" data-look="prism" aria-pressed="false">Prism</button>
             <button type="button" data-look="dream" aria-pressed="false">Dream</button>
           </div>
-          <div class="look-sliders">
-            <label title="Light scattered in the air">Haze
-              <input data-look-key="haze" type="range" min="0" max="3" step="0.05" value="1" /></label>
-            <label title="Bloom around bright light">Glow
-              <input data-look-key="glow" type="range" min="0" max="2" step="0.05" value="0" /></label>
-            <label title="Dust drifting through the beams">Dust
-              <input data-look-key="dust" type="range" min="0" max="1.5" step="0.05" value="0" /></label>
-            <label title="Split the beams into a moving rainbow">Prism
-              <input data-look-key="prism" type="range" min="0" max="1" step="0.05" value="0" /></label>
-            <label title="Rotate the beam colours over time">Color cycle
-              <input data-look-key="cycle" type="range" min="0" max="0.3" step="0.01" value="0" /></label>
-            <label title="Let the lamp breathe">Pulse
-              <input data-look-key="pulse" type="range" min="0" max="1" step="0.05" value="0" /></label>
-            <label title="Vignette and colour grade">Grade
-              <input data-look-key="grade" type="range" min="0" max="1" step="0.05" value="0" /></label>
-          </div>
+          <fieldset class="look-group" aria-label="Air">
+            <div class="look-group-head">
+              <span class="look-group-title">Air</span>
+              <button type="button" class="quiet" data-look-reset="haze,dust">Reset</button>
+            </div>
+            <p class="look-note">Light caught in the air between the lens and the scene.</p>
+            <label class="look-row" title="Strength of the light scattered in the air"><span>Haze</span>
+              <input data-look-key="haze" type="range" min="0" max="3" step="0.05" value="1" />
+              <output data-look-value="haze"></output></label>
+            <label class="look-row" title="Motes drifting through the beams"><span>Dust</span>
+              <input data-look-key="dust" type="range" min="0" max="1.5" step="0.05" value="0" />
+              <output data-look-value="dust"></output></label>
+          </fieldset>
+          <fieldset class="look-group" aria-label="Beams">
+            <div class="look-group-head">
+              <span class="look-group-title">Beams</span>
+              <button type="button" class="quiet" data-look-reset="prism,cycle,pulse">Reset</button>
+            </div>
+            <p class="look-note">Colour and motion of the light itself.</p>
+            <label class="look-row" title="Split the beams into a moving rainbow"><span>Prism</span>
+              <input data-look-key="prism" type="range" min="0" max="1" step="0.05" value="0" />
+              <output data-look-value="prism"></output></label>
+            <label class="look-row" title="Rotate the beam colours over time, in turns per second"><span>Color cycle</span>
+              <input data-look-key="cycle" type="range" min="0" max="0.3" step="0.01" value="0" />
+              <output data-look-value="cycle"></output></label>
+            <label class="look-row" title="Let the lamp breathe"><span>Pulse</span>
+              <input data-look-key="pulse" type="range" min="0" max="1" step="0.05" value="0" />
+              <output data-look-value="pulse"></output></label>
+          </fieldset>
+          <fieldset class="look-group" aria-label="Lens">
+            <div class="look-group-head">
+              <span class="look-group-title">Lens</span>
+              <button type="button" class="quiet" data-look-reset="glow,flare,film,grade">Reset</button>
+            </div>
+            <p class="look-note">What the camera adds on top of the finished picture.</p>
+            <label class="look-row" title="Bloom around bright light"><span>Glow</span>
+              <input data-look-key="glow" type="range" min="0" max="2" step="0.05" value="0" />
+              <output data-look-value="glow"></output></label>
+            <label class="look-row" title="Horizontal streaks from the brightest spots"><span>Flare</span>
+              <input data-look-key="flare" type="range" min="0" max="1.5" step="0.05" value="0" />
+              <output data-look-value="flare"></output></label>
+            <label class="look-row" title="Grain and colour fringing toward the corners"><span>Film</span>
+              <input data-look-key="film" type="range" min="0" max="1" step="0.05" value="0" />
+              <output data-look-value="film"></output></label>
+            <label class="look-row" title="Vignette and a warm-highlight, cool-shadow tone"><span>Grade</span>
+              <input data-look-key="grade" type="range" min="0" max="1" step="0.05" value="0" />
+              <output data-look-value="grade"></output></label>
+          </fieldset>
         </section>
       </aside>
 

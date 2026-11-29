@@ -3,7 +3,7 @@ import type { ForwardResult } from '../contracts'
 import { createBeamFrame } from './beam-frame'
 import { createExportTransport } from './export-transport'
 import { glowImage } from './glow'
-import type { ShowcaseLook } from './showcase-look'
+import { hasLensFinish, lookTime, type ShowcaseLook } from './showcase-look'
 import { createRoomLightPaths } from './room-light-paths'
 import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
 import type { createSceneRenderer } from './scene-renderer'
@@ -204,9 +204,9 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
       }
     }
     signal.throwIfAborted()
-    if (room.look && room.look.glow > 0) {
+    if (room.look && hasLensFinish(room.look)) {
       onProgress?.(1, 'Adding glow')
-      return await glowImage(device, image, room.look.glow, signal)
+      return await glowImage(device, image, room.look, room.time ?? lookTime(), signal)
     }
     return image
   } finally {

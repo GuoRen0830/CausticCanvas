@@ -323,14 +323,26 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   // Effects only restyle the picture; the glass and its training are untouched.
   const lookButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('#look-presets button[data-look]'))
   const lookInputs = Array.from(document.querySelectorAll<HTMLInputElement>('#look-panel input[data-look-key]'))
-  const orbitButton = element('look-orbit', 'button')
+  const lookValues = Array.from(document.querySelectorAll<HTMLOutputElement>('#look-panel output[data-look-value]'))
+  const lookResets = Array.from(document.querySelectorAll<HTMLButtonElement>('#look-panel button[data-look-reset]'))
+  // Haze scales the air light; cycle is a rate; the rest read as a share of full strength.
+  const formatLook = (key: keyof ShowcaseLook, value: number) =>
+    key === 'haze' ? `×${value.toFixed(2)}` : key === 'cycle' ? `${value.toFixed(2)}/s` : `${Math.round(100 * value)}%`
+  const orbitButton = element('look-orbit', 'button'), recordButton = element('look-record', 'button')
   let look: ShowcaseLook = { ...plainLook }
   let orbiting = false, animationFrame: number | undefined, lastTick = 0
+  let recording: { recorder: MediaRecorder; started: number; timer: number; copy?: number } | undefined
 
   function animate(now: number) {
     animationFrame = undefined
     if (events.signal.aborted) return
-    const elapsed = Math.min(0.1, (now - lastTick) / 1000)
+    // Each redraw ends a batch of training steps, so while the glass is
+    // being shaped the effects refresh a few times a second instead.
+    if (runTimer !== undefined && now - lastTick < 250) {
+      animationFrame = requestAnimationFrame(animate)
+      return
+    }
+    const elapsed = Math.min(0.5, (now - lastTick) / 1000)
     lastTick = now
     // The camera keeps still while an export reads its framing.
     if (orbiting && !exportJob) camera!.orbit(0.15 * elapsed)
@@ -338,13 +350,20 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     keepAnimating()
   }
   function keepAnimating() {
-    if (animationFrame !== undefined || !(orbiting || isAnimated(look))) return
+    if (animationFrame !== undefined || !(orbiting || recording || isAnimated(look))) return
     lastTick = performance.now()
     animationFrame = requestAnimationFrame(animate)
   }
   function applyLook(next: ShowcaseLook, preset?: LookPreset) {
     look = next
     for (const input of lookInputs) input.value = String(look[input.dataset.lookKey as keyof ShowcaseLook])
+    for (const output of lookValues) {
+      const key = output.dataset.lookValue as keyof ShowcaseLook
+      output.value = formatLook(key, look[key])
+    }
+    for (const button of lookResets) {
+      button.disabled = button.dataset.lookReset!.split(',').every(key => look[key as keyof ShowcaseLook] === plainLook[key as keyof ShowcaseLook])
+    }
     for (const button of lookButtons) button.setAttribute('aria-pressed', String(button.dataset.look === preset))
     active?.setLook(look)
     frameLoop?.requestFrame()
@@ -359,6 +378,14 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       applyLook({ ...look, [input.dataset.lookKey as keyof ShowcaseLook]: Number(input.value) })
     }, events)
   }
+  for (const button of lookResets) {
+    button.addEventListener('click', () => {
+      const next = { ...look }
+      for (const key of button.dataset.lookReset!.split(',') as (keyof ShowcaseLook)[]) next[key] = plainLook[key]
+      applyLook(next)
+    }, events)
+  }
+  applyLook(look, 'clean')
   orbitButton.addEventListener('click', () => {
     orbiting = !orbiting
     orbitButton.setAttribute('aria-pressed', String(orbiting))
@@ -366,7 +393,58 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   }, events)
   lifetime.signal.addEventListener('abort', () => {
     if (animationFrame !== undefined) cancelAnimationFrame(animationFrame)
+    stopRecording()
   }, { once: true })
+
+  // Record only the Room picture, without the panels that float over it.
+  function startRecording() {
+    const type = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm']
+      .find(candidate => MediaRecorder.isTypeSupported(candidate))
+    if (!type) {
+      sceneStatus.textContent = 'This browser cannot record video.'
+      return
+    }
+    const rect = composition(), scale = canvas.width / Math.max(1, canvas.clientWidth)
+    const crop = document.createElement('canvas')
+    // Video encoders want even dimensions.
+    crop.width = 2 * Math.round(rect.width * scale / 2)
+    crop.height = 2 * Math.round(rect.height * scale / 2)
+    const pen = crop.getContext('2d')!
+    const recorder = new MediaRecorder(crop.captureStream(30), { mimeType: type, videoBitsPerSecond: 16e6 })
+    const chunks: Blob[] = []
+    recorder.addEventListener('dataavailable', event => { if (event.data.size) chunks.push(event.data) })
+    recorder.addEventListener('stop', () => {
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob(chunks, { type }))
+      link.download = `${activeLabel || 'Caustic Canvas'}.${type.startsWith('video/mp4') ? 'mp4' : 'webm'}`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+    })
+    const session = { recorder, started: performance.now(), timer: 0, copy: undefined as number | undefined }
+    const copy = () => {
+      pen.drawImage(canvas, rect.left * scale, rect.top * scale, crop.width, crop.height, 0, 0, crop.width, crop.height)
+      session.copy = requestAnimationFrame(copy)
+    }
+    copy()
+    recorder.start(1000)
+    session.timer = window.setInterval(() => {
+      recordButton.textContent = `Stop · ${Math.round((performance.now() - session.started) / 1000)} s`
+    }, 500)
+    recording = session
+    recordButton.setAttribute('aria-pressed', 'true')
+    recordButton.textContent = 'Stop · 0 s'
+    keepAnimating()
+  }
+  function stopRecording() {
+    if (!recording) return
+    if (recording.copy !== undefined) cancelAnimationFrame(recording.copy)
+    window.clearInterval(recording.timer)
+    recording.recorder.stop()
+    recording = undefined
+    recordButton.setAttribute('aria-pressed', 'false')
+    recordButton.textContent = 'Record'
+  }
+  recordButton.addEventListener('click', () => recording ? stopRecording() : startRecording(), events)
 
   clearButton.addEventListener('click', () => pad?.clear(), events)
   undoButton.addEventListener('click', () => pad?.undo(), events)

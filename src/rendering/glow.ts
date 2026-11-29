@@ -1,4 +1,7 @@
 import glowShader from './shaders/glow.wgsl?raw'
+import type { ShowcaseLook } from './showcase-look'
+
+export type LensFinish = Pick<ShowcaseLook, 'glow' | 'flare' | 'film'>
 
 const levelFormat: GPUTextureFormat = 'rgba16float'
 // Each level halves the image; six levels reach roughly 1/64 of the height.
@@ -31,7 +34,7 @@ export function createGlow(device: GPUDevice, sourceFormat: GPUTextureFormat, ta
   const up = pipeline('upFS', levelFormat, { color: add, alpha: add })
   const combine = pipeline('combineFS', targetFormat)
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
-  const params = device.createBuffer({ label: 'Glow settings', size: 16,
+  const params = device.createBuffer({ label: 'Glow settings', size: 32,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
 
   let levels: { width: number; height: number; textures: GPUTexture[]; views: GPUTextureView[] } | undefined
@@ -70,9 +73,9 @@ export function createGlow(device: GPUDevice, sourceFormat: GPUTextureFormat, ta
   return {
     // Writes source plus its glow to target; both have the source's size.
     apply(encoder: GPUCommandEncoder, source: GPUTexture, sourceView: GPUTextureView,
-      target: GPUTextureView, strength: number) {
+      target: GPUTextureView, finish: LensFinish, time: number) {
       const { views } = levelsFor(source.width, source.height)
-      device.queue.writeBuffer(params, 0, Float32Array.of(strength, 0.55, 0.3, 1))
+      device.queue.writeBuffer(params, 0, Float32Array.of(finish.glow, 0.55, 0.3, 1, finish.flare, finish.film, time, 0))
       if (!views.length) {
         draw(encoder, target, 'clear', combine, sourceView, sourceView)
         return
@@ -91,7 +94,8 @@ export function createGlow(device: GPUDevice, sourceFormat: GPUTextureFormat, ta
 
 // Adds glow to a finished export. Runs over the whole picture after the
 // tiles are assembled, so the halo crosses tile seams.
-export async function glowImage(device: GPUDevice, image: ImageData, strength: number, signal: AbortSignal) {
+export async function glowImage(device: GPUDevice, image: ImageData, finish: LensFinish, time: number,
+  signal: AbortSignal) {
   const { width, height } = image
   const glow = createGlow(device, 'rgba8unorm', 'rgba8unorm')
   const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT
@@ -105,7 +109,7 @@ export async function glowImage(device: GPUDevice, image: ImageData, strength: n
   try {
     device.queue.writeTexture({ texture: source }, image.data, { bytesPerRow: width * 4 }, [width, height])
     const encoder = device.createCommandEncoder({ label: 'Export glow' })
-    glow.apply(encoder, source, source.createView(), result.createView(), strength)
+    glow.apply(encoder, source, source.createView(), result.createView(), finish, time)
     encoder.copyTextureToBuffer({ texture: result }, { buffer: readback, bytesPerRow: pitch }, [width, height])
     device.queue.submit([encoder.finish()])
     await readback.mapAsync(GPUMapMode.READ)

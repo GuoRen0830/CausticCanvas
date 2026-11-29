@@ -6,7 +6,7 @@ import type { SceneSurfaceMode } from './scene-renderer'
 import { createRoomLightPaths } from './room-light-paths'
 import { createBeamFrame } from './beam-frame'
 import { createGlow } from './glow'
-import { plainLook, type ShowcaseLook } from './showcase-look'
+import { hasLensFinish, lookTime, plainLook, type ShowcaseLook } from './showcase-look'
 import apertureUV from './shaders/aperture-uv.wgsl?raw'
 import commonShader from './shaders/beam-common.wgsl?raw'
 import roomRadiance from './shaders/room-radiance.wgsl?raw'
@@ -256,7 +256,7 @@ export function createBeamRenderer(
           result, offsets, incidentIrradiance, relativeIOR, training, colorFilter, filterRevision)
       }
       // Glow needs the finished picture, so compose into a copy first.
-      const glowing = mode === 'lit' && look.glow > 0
+      const glowing = mode === 'lit' && hasLensFinish(look)
       if (glowing && (glowSource?.width !== output.width || glowSource.height !== output.height)) {
         glowSource?.destroy()
         glowSource = device.createTexture({
@@ -275,7 +275,7 @@ export function createBeamRenderer(
       show.end()
       if (glowing) {
         glow ??= createGlow(device, canvasFormat, canvasFormat)
-        glow.apply(encoder, glowSource!, composed, output.createView(), look.glow)
+        glow.apply(encoder, glowSource!, composed, output.createView(), look, lookTime())
       }
     },
     destroy() {

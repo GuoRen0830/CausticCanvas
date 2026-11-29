@@ -470,29 +470,51 @@ h3 {
   border-top: 1px solid var(--line);
 }
 
-#look-orbit {
+.look-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.look-actions button {
   padding: 3px 8px;
   border-radius: 6px;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
-#look-orbit[aria-pressed='true'] {
+.look-actions button[aria-pressed='true'] {
   border-color: var(--ink);
   background: var(--ink);
   color: var(--panel);
 }
 
+#look-record[aria-pressed='true'] {
+  border-color: #d93025;
+  background: #d93025;
+}
+
 #look-presets {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--hover);
 }
 
 #look-presets button {
-  padding: 4px 9px;
-  border-radius: 999px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+#look-presets button:hover:not([aria-pressed='true']) {
+  background: rgba(0, 0, 0, 0.05);
+  color: var(--ink);
 }
 
 #look-presets button[aria-pressed='true'] {
@@ -501,22 +523,68 @@ h3 {
   color: var(--panel);
 }
 
-.look-sliders {
+.look-group {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 6px 10px;
+  grid-template-columns: 72px minmax(0, 1fr) 44px;
+  gap: 4px 8px;
   align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
 }
 
-.look-sliders label {
+.look-group-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.look-group-title {
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.look-group-head button {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+
+.look-note {
+  grid-column: 1 / -1;
+  margin: 0 0 2px;
+  color: var(--ink-faint);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.look-row {
   display: contents;
   color: var(--ink-soft);
   font-size: 12px;
 }
 
-.look-sliders input {
+.look-row input {
   min-width: 0;
+  margin: 0;
   accent-color: var(--ink);
+}
+
+.look-row output {
+  color: var(--ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.look-row:hover span {
+  color: var(--ink);
 }
 
 #caustic-status {
