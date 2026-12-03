@@ -165,12 +165,12 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     // A colored, oblique, tiled frame exercises the shared-corner volume path.
     const smoothTiled = await renderRoomExport(device, paths,
       { ...sideRequest, projectionMode: 'continuous', tileSize: 24 })
-    for (const row of [9, 24]) {
-      const start = row * request.width * 4
-      if (!visible.data.subarray(start, start + request.width * 4)
-          .some((v,i) => Math.abs(v - dark.data[start+i]) > 1)) {
-        throw Error('The enabled prism or refracted light was missing from the export.')
-      }
+    function rowDiffers(a: ImageData, b: ImageData, y: number) {
+      const start = y * a.width * 4
+      return a.data.subarray(start, start + a.width * 4).some((v,i) => Math.abs(v - b.data[start+i]) > 1)
+    }
+    if (!rowDiffers(visible, dark, 9) || !rowDiffers(visible, dark, 24)) {
+      throw Error('The enabled prism or refracted light was missing from the export.')
     }
     if (visible.data.some((v,i) => Math.abs(v - visibleTiled.data[i]) > 2)) {
       throw Error('Splitting the volume integration into tiles introduced a seam.')
@@ -178,6 +178,22 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     if (visible.data.some((v,i) => Math.abs(v - smoothTiled.data[i]) > 2)) {
       throw Error('Continuous projection changed the colored light volume of a flat lens.')
     }
+
+    const glassOnly = await renderRoomExport(device, { ...paths, beamAppearance: { width: 1, density: 0 } }, sideRequest)
+    if (!rowDiffers(glassOnly, dark, 9) || rowDiffers(glassOnly, dark, 24)) {
+      throw Error('Zero density must remove airborne light while retaining the prism.')
+    }
+    const dense = await renderRoomExport(device, { ...paths, beamAppearance: { width: 0, density: 3 } }, sideRequest)
+    const broadPaths = { ...paths, beamAppearance: { width: 1, density: 3 } }
+    const broad = await renderRoomExport(device, broadPaths, sideRequest)
+    const broadTiled = await renderRoomExport(device, broadPaths, { ...sideRequest, tileSize: 24 })
+    if (!rowDiffers(dense, visible, 24) || !rowDiffers(broad, dense, 24)) {
+      throw Error('Exported airborne light did not respond to both density and width.')
+    }
+    if (broad.data.some((v,i) => Math.abs(v - broadTiled.data[i]) > 2)) {
+      throw Error('Wide beams changed when exporting the same view in several tiles.')
+    }
+    report('PASS Room export: independent beam width and density, visible prism at zero density and seamless wide beams')
 
     const stop = new AbortController()
     try {

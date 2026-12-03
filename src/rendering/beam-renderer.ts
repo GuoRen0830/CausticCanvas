@@ -3,7 +3,7 @@ import { config } from '../config'
 import type { ForwardResult } from '../contracts'
 import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
 import type { SceneSurfaceMode } from './scene-renderer'
-import { createRoomLightPaths } from './room-light-paths'
+import { createRoomLightPaths, defaultBeamAppearance } from './room-light-paths'
 import { createBeamFrame } from './beam-frame'
 import apertureUV from './shaders/aperture-uv.wgsl?raw'
 import commonShader from './shaders/beam-common.wgsl?raw'
@@ -185,7 +185,7 @@ export function createBeamRenderer(
       encoder: GPUCommandEncoder, output: GPUTexture, viewProjection: Mat4,
       mode: BeamView, result: ForwardResult,
       drawScene: (pass: GPURenderPassEncoder, mode: SceneSurfaceMode) => void,
-      training = false, materialsEnabled = true,
+      training = false, materialsEnabled = true, appearance = defaultBeamAppearance,
     ) {
       const { beams: field } = result
       const lens = field.lens
@@ -245,7 +245,7 @@ export function createBeamRenderer(
       if (mode === 'lit' && lightPathsVisible) {
         paths ??= createRoomLightPaths(device, pathLayout)
         pathGroup = paths.prepare(encoder, output, targets.depthView, localVP, inverseLocalVP,
-          result, offsets, incidentIrradiance, relativeIOR, training, colorFilter, filterRevision)
+          result, offsets, incidentIrradiance, relativeIOR, training, appearance, colorFilter, filterRevision)
       }
       const show = encoder.beginRenderPass({
         label: 'Display beam lighting', colorAttachments: [clear(output.createView())],

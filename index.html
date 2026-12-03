@@ -113,8 +113,18 @@
           </label>
           <label title="Show the prism and light beams in the room">
             Glass &amp; beams
-            <input type="checkbox" role="switch" id="light-paths" aria-controls="gpu-canvas" checked />
+            <input type="checkbox" role="switch" id="light-paths" aria-controls="gpu-canvas beam-settings" checked />
           </label>
+          <div id="beam-settings" role="group" aria-label="Beams">
+            <label>
+              <span>Width</span>
+              <input id="beam-width" aria-label="Beam width" type="range" min="0" max="100" value="0" />
+            </label>
+            <label>
+              <span>Density</span>
+              <input id="beam-density" aria-label="Beam density" type="range" min="0" max="400" value="100" />
+            </label>
+          </div>
         </fieldset>
         <div id="debug-control" hidden>
           <select id="beam-view" aria-label="Debug view">

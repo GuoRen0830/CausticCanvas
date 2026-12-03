@@ -408,12 +408,14 @@ h3 {
   padding: 5px 10px;
 }
 
-.brush-settings {
+.brush-settings,
+#beam-settings {
   display: grid;
   gap: 4px;
 }
 
-.brush {
+.brush,
+#beam-settings label {
   display: grid;
   grid-template-columns: 8ch minmax(0, 1fr);
   align-items: center;
@@ -422,7 +424,8 @@ h3 {
   font-size: 13px;
 }
 
-.brush input {
+.brush input,
+#beam-settings input {
   width: 100%;
   margin: 0;
   accent-color: var(--ink);
@@ -525,12 +528,27 @@ h3 {
 }
 
 #room-options {
-  display: flex;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 12px;
   padding: 0 8px 0 10px;
 }
 
-#room-options label {
+#beam-settings {
+  grid-column: 1 / -1;
+  padding: 3px 0 5px;
+}
+
+#beam-settings label {
+  grid-template-columns: 6ch minmax(0, 1fr);
+  gap: 6px;
+}
+
+#room-options:has(#light-paths:not(:checked)) #beam-settings {
+  display: none;
+}
+
+#room-options > label {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -541,7 +559,7 @@ h3 {
   cursor: pointer;
 }
 
-#room-options label:hover {
+#room-options > label:hover {
   color: var(--ink);
 }
 
@@ -773,6 +791,6 @@ input[role='switch']:checked::before {
 }
 
 @media (max-width: 560px), (min-width: 761px) and (max-width: 900px) {
-  #room-options { flex-direction: column; gap: 0; }
-  #room-options label { justify-content: space-between; padding-block: 3px; }
+  #room-options { grid-template-columns: minmax(0, 1fr); }
+  #room-options > label { justify-content: space-between; padding-block: 3px; }
 }

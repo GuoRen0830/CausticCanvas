@@ -1,5 +1,6 @@
 import type { ForwardResult } from '../contracts'
 import { createComputeBatches } from '../gpu/compute-batches'
+import { createBeamSpread, maxSpreadFraction } from './beam-spread'
 import apertureUV from './shaders/aperture-uv.wgsl?raw'
 import hitTypes from './shaders/scene-hit.wgsl?raw'
 import bvhQuery from './shaders/bvh-query.wgsl?raw'
@@ -98,6 +99,10 @@ export function createBeamVolume(device: GPUDevice, traceSampleHits = false) {
   let boundFilter: GPUTextureView | undefined
   let boundCorners: GPUTextureView | undefined
   let injectGroup: GPUBindGroup
+  let spread: ReturnType<typeof createBeamSpread> | undefined
+  let sampledResult: ForwardResult | undefined
+  let sampledIrradiance = 0
+  let filteredWidth = -1
 
   return {
     textureView, sampler,
@@ -156,8 +161,25 @@ export function createBeamVolume(device: GPUDevice, traceSampleHits = false) {
       pass.setBindGroup(0, resolveGroup)
       pass.dispatchWorkgroups(Math.ceil(width / 16), Math.ceil(height / 16), depth)
       pass.end()
+      sampledResult = result
+      sampledIrradiance = incidentIrradiance
+      filteredWidth = -1
+    },
+    viewForWidth(encoder: GPUCommandEncoder, amount: number) {
+      if (!(amount > 0) || !sampledResult) return textureView
+      spread ??= createBeamSpread(device, textureView, [width, height, depth])
+      if (filteredWidth !== amount) {
+        const { receiver, beams: { lens } } = sampledResult
+        const sigmaX = amount * maxSpreadFraction * width
+        // Convert the same physical radius using the two different voxel pitches.
+        spread.filter(encoder, sigmaX, sigmaX * floats[12] / floats[13],
+          receiver.sizeX / lens.sizeX, receiver.sizeY / lens.sizeY, sampledIrradiance)
+        filteredWidth = amount
+      }
+      return spread.view
     },
     destroy() {
+      spread?.destroy()
       params.destroy()
       emptyHits.destroy()
       whiteFilter.destroy()

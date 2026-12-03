@@ -7,18 +7,19 @@ struct MarchFrame {
   aperture: vec2f,
   halfSize: vec2f,
   maxRaySlope: f32,
+  scatteringPerMeter: f32,
   receiverMagnification: vec2f,
+  spreadSigma: f32,
 }
 
 @group(0) @binding(0) var<uniform> frame: MarchFrame;
 @group(0) @binding(1) var opaqueDepth: texture_depth_2d;
 @group(0) @binding(2) var lightField: texture_3d<f32>;
 @group(0) @binding(3) var fieldSampler: sampler;
+@group(0) @binding(4) var sourceField: texture_3d<f32>;
 
 const backgroundDistance = 60000.0;
-override scatteringPerMeter: f32;
-
-const diffuseWeight = 0.075;
+override prefiltered: bool = false;
 
 @vertex
 fn fullscreen(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f {
@@ -67,6 +68,7 @@ fn integrate(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     limit = min(length(endH.xyz / endH.w - origin), backgroundDistance);
   }
   let surfaceDistance = select(limit, backgroundDistance, depth >= 1.0);
+  if (frame.scatteringPerMeter == 0.0) { return vec4f(vec3f(0), surfaceDistance); }
 
   // The finite, uniform, collimated column above the planar entrance face is
   // integrated analytically, so its brightness tracks path length at every angle.
@@ -82,7 +84,7 @@ fn integrate(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     // A ray can start anywhere on the aperture. Snell's maximum exit angle
     // bounds its lateral travel; pad for splatting, XY blur and interpolation.
     let cell = extent / cells;
-    let radius = halfAperture + 3.0 * cell.xy + 2.0 * cell.z * frame.maxRaySlope;
+    let radius = halfAperture + 3.0 * cell.xy + 2.0 * cell.z * frame.maxRaySlope + vec2f(3.0 * frame.spreadSigma);
     let atOrigin = radius + frame.maxRaySlope * origin.z;
     let slope = frame.maxRaySlope * direction.z;
     refracted = clipSide(refracted, atOrigin.x - origin.x, slope - direction.x);
@@ -106,23 +108,24 @@ fn integrate(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let steps = 1u + u32(ceil(max(pathLength - firstLength, 0.0) / stepLength));
     let invIncident = select(0.0, 1.0 / max(frame.incidentIrradiance, 1e-12),
       frame.incidentIrradiance > 0.0);
+    let spreadMix = smoothstep(0.0, 1.0, frame.spreadSigma * cells.x / extent.x);
     var left = 0.0;
     for (var i = 0u; i < steps; i++) {
       let right = min(firstLength + f32(i) * stepLength, pathLength);
       let uvw = uvEntry + uvPerMeter * (0.5 * (left + right));
       let field = textureSampleLevel(lightField, fieldSampler, uvw, 0);
-      // RGB carries the filtered rays. Alpha is their broader contrast reference.
-      // Scale both by the same unfocused fan so the tiny bright exit and a
-      // broad stroke retain a continuous body; folded sheets have a brighter core.
-      let span = mix(vec2f(1.0), frame.receiverMagnification, uvw.z);
-      let relative = vec2f(max(field.r, max(field.g, field.b)), field.a) * (span.x * span.y * invIncident);
-      let prominence = (relative.x - relative.y) / (relative.x + relative.y + 0.5);
-      let ridge = smoothstep(0.04, 0.38, prominence);
-      let focus = smoothstep(1.45, 5.75, relative.x);
-      let weight = diffuseWeight + focus * (0.5 + 1.7 * ridge);
-      integrated += field.rgb * weight * (right - left);
+      var radiance = field.rgb;
+      if (!prefiltered) {
+        radiance = scatteredFluence(field, frame.receiverMagnification, uvw.z, invIncident);
+      } else if (spreadMix < 1.0) {
+        // Below a voxel, fade between classifying the interpolated field and
+        // interpolating the classified voxels so the first width step is continuous.
+        let raw = textureSampleLevel(sourceField, fieldSampler, uvw, 0);
+        radiance = mix(scatteredFluence(raw, frame.receiverMagnification, uvw.z, invIncident), radiance, spreadMix);
+      }
+      integrated += radiance * (right - left);
       left = right;
     }
   }
-  return vec4f(min(scatteringPerMeter * integrated / 12.56637, vec3f(60000.0)), surfaceDistance);
+  return vec4f(min(frame.scatteringPerMeter * integrated / 12.56637, vec3f(60000.0)), surfaceDistance);
 }

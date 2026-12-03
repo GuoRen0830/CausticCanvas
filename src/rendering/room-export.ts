@@ -2,7 +2,7 @@ import { mat4, type Mat4 } from 'wgpu-matrix'
 import type { ForwardResult } from '../contracts'
 import { createBeamFrame } from './beam-frame'
 import { createExportTransport } from './export-transport'
-import { createRoomLightPaths } from './room-light-paths'
+import { createRoomLightPaths, defaultBeamAppearance, type BeamAppearance } from './room-light-paths'
 import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
 import type { createSceneRenderer } from './scene-renderer'
 import frameShader from './shaders/beam-common.wgsl?raw'
@@ -22,6 +22,7 @@ interface ExportRoom {
   relativeIOR: number
   colorFilter?: GPUTextureView
   lightPathsVisible: boolean
+  beamAppearance?: BeamAppearance
   materialsEnabled?: boolean
 }
 
@@ -172,8 +173,8 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
         signal.throwIfAborted()
         const resolve = device.createCommandEncoder({ label: 'Export tile resolve' })
         const pathGroup = paths ? paths.prepare(resolve, color, targets.depth, frame.localVP, frame.inverseLocalVP,
-          room.result, transport.offsets, room.incidentIrradiance, room.relativeIOR, false, room.colorFilter, 0,
-          transport.cornerView) : noPaths!
+          room.result, transport.offsets, room.incidentIrradiance, room.relativeIOR, false,
+          room.beamAppearance ?? defaultBeamAppearance, room.colorFilter, 0, transport.cornerView) : noPaths!
         const pass = resolve.beginRenderPass({ colorAttachments: [cleared(resolvedView)] })
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, group)

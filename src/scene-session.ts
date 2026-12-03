@@ -8,6 +8,7 @@ import { createApertureColor } from './optics/aperture-color'
 import { createLensOptimizer } from './optimization/lens-optimizer'
 import { uniformIlluminationHeights } from './optimization/uniform-illumination'
 import { createBeamRenderer, type BeamView } from './rendering/beam-renderer'
+import { defaultBeamAppearance } from './rendering/room-light-paths'
 import { createCausticDisplay } from './rendering/caustic-display'
 import type { SceneGeometry } from './rendering/scene-mesh'
 import { createSceneRenderer } from './rendering/scene-renderer'
@@ -75,6 +76,7 @@ export async function createSceneSession(
     let filterRevision = 0, lastCalibration = -Infinity
     let colorFilter: GPUTextureView | undefined
     let lightPathsVisible = true
+    const beamAppearance = { ...defaultBeamAppearance }
     let materialsEnabled = true
     let roomExposure: number = config.rendering.causticExposure
     let evaluation: 'current' | 'previous' | 'missing' = 'current'
@@ -171,6 +173,12 @@ export async function createSceneSession(
         lightPathsVisible = value
         beams!.setLightPathsVisible(value)
       },
+      setBeamWidth(value: number) {
+        if (Number.isFinite(value)) beamAppearance.width = Math.max(0, Math.min(1, value))
+      },
+      setBeamDensity(value: number) {
+        if (Number.isFinite(value)) beamAppearance.density = Math.max(0, value)
+      },
       setMaterialsEnabled(value: boolean) {
         materialsEnabled = value
       },
@@ -200,6 +208,7 @@ export async function createSceneSession(
           geometry, opticalToWorld, result, scene: scene!, exposure: roomExposure,
           environmentLight: config.rendering.environmentLight, incidentIrradiance: state.optics.incidentIrradiance,
           relativeIOR: state.optics.lensIOR / state.optics.outsideIOR, colorFilter, lightPathsVisible, materialsEnabled,
+          beamAppearance: { ...beamAppearance },
         }, request)
       },
       render(encoder: GPUCommandEncoder, output: GPUTexture, preview: GPUTexture, vp: Mat4,
@@ -208,7 +217,7 @@ export async function createSceneSession(
         prepareDisplay(encoder)
         beams!.setReferenceIrradiance(state.optics.incidentIrradiance)
         scene!.update(vp)
-        beams!.render(encoder, output, vp, mode, result, scene!.draw, trainingInProgress, materialsEnabled)
+        beams!.render(encoder, output, vp, mode, result, scene!.draw, trainingInProgress, materialsEnabled, beamAppearance)
         const pass = encoder.beginRenderPass({ label: 'Caustic preview', colorAttachments: [{
           view: preview.createView(), clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: 'store',
         }] })

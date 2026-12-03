@@ -145,8 +145,9 @@ export async function checkBeamVolume(device: GPUDevice, fixture: ForwardResult,
     device.queue.writeBuffer(rayBuffer, 0, rays)
     const encoder = device.createCommandEncoder()
     volume.update(encoder, narrow, offsets, fixture.receiver.z)
+    const wideField = volume.viewForWidth(encoder, 1)
     device.queue.submit([encoder.finish()])
-    await checkCameraIntegral(device, totals, readback, volume.textureView, narrow)
+    await checkCameraIntegral(device, totals, readback, volume.textureView, wideField, narrow)
     report('PASS scattering: all-angle visibility, thin layers, local ridge contrast, non-emitting background, camera clipping, aperture envelope and lamp off')
     device.queue.writeBuffer(rayBuffer, 0, rays.fill(0))
     if ((await measure()).some(v => v !== 0)) throw new Error('Light remained in the volume after rebuilding with zero flux.')
@@ -159,7 +160,7 @@ export async function checkBeamVolume(device: GPUDevice, fixture: ForwardResult,
 }
 
 async function checkCameraIntegral(device: GPUDevice, output: GPUBuffer, readback: GPUBuffer,
-  narrowField: GPUTextureView, narrow: ForwardResult) {
+  narrowField: GPUTextureView, wideField: GPUTextureView, narrow: ForwardResult) {
   const march = createVolumeMarch(device)
   const depth = device.createTexture({ size: [4, 2], format: 'depth24plus',
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
@@ -190,16 +191,17 @@ async function checkCameraIntegral(device: GPUDevice, output: GPUBuffer, readbac
   const generatedBounds = beamVolumeBounds(narrow, narrow.receiver.z)
   const constantBounds: typeof generatedBounds = { min: [-0.2, -0.2, 0], max: [0.2, 0.2, receiverZ] }
   async function sample(inverseVP: typeof fromLens, opaqueDepth = 1, incidentIrradiance = 0,
-    source = fieldView, relativeIOR?: number, receiverSize?: [number, number]) {
+    source = fieldView, relativeIOR?: number, receiverSize?: [number, number], density = 1) {
     const encoder = device.createCommandEncoder()
     encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: depthView,
       depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: opaqueDepth } }).end()
-    const generated = source === narrowField
+    const generated = source === narrowField || source === wideField
     const lens = narrow.beams.lens
     const fog = march.render(encoder, 4, 2, depthView, source, sampler, inverseVP,
       generated ? generatedBounds : constantBounds,
       generated ? [lens.sizeX, lens.sizeY] : [apertureSpan, apertureSpan],
-      generated ? narrow.receiver.z : receiverZ, incidentIrradiance, relativeIOR, receiverSize)
+      generated ? narrow.receiver.z : receiverZ, incidentIrradiance, relativeIOR, receiverSize,
+      Number(source === wideField), density, generated ? narrowField : source)
     const pass = encoder.beginComputePass()
     pass.setPipeline(pipeline)
     pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
@@ -242,6 +244,11 @@ async function checkCameraIntegral(device: GPUDevice, output: GPUBuffer, readbac
         if (!(whole[0] > 0 && Math.abs(whole[0] - clipped[0]) < whole[0] * 0.06) || whole[4] || clipped[4]) {
           throw new Error(`Aperture clipping changed the finite beam at axis ${axis}, sign ${sign}: ${whole} vs ${clipped}.`)
         }
+        // Move the first camera ray just outside the tight original column.
+        view[12 + across] += sign * span * 0.19
+        const raw = await sample(view, 1, 1, narrowField, 1)
+        const spread = await sample(view, 1, 1, wideField, 1)
+        if (!(spread[0] > raw[0])) throw new Error('Wider shafts did not reach the neighbouring camera ray.')
       }
     }
     // A long ray crosses 48 groups of three voxels. Sampling one midpoint per
@@ -249,6 +256,12 @@ async function checkCameraIntegral(device: GPUDevice, output: GPUBuffer, readbac
     // With uniform scattering the layered field has exactly the same integral as 85/255.
     fillField(85)
     const uniform = await sample(fromLens)
+    const dense = await sample(fromLens, 1, 0, fieldView, undefined, undefined, 3.5)
+    const clear = await sample(fromLens, 1, 0, fieldView, undefined, undefined, 0)
+    if (!(uniform[0] > 0) || Math.abs(dense[0] / uniform[0] - 3.5) > 0.01 ||
+      clear[0] !== 0 || clear[3] !== uniform[3]) {
+      throw new Error('Density must scale air radiance while preserving the compositing depth.')
+    }
     const layersRGBA = new Uint8Array(4 * layers)
     for (let z = 1; z < layers; z += 3) layersRGBA.set([255, 255, 255, 0], 4 * z)
     device.queue.writeTexture({ texture: field }, layersRGBA, { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, layers])
