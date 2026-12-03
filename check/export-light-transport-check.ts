@@ -74,13 +74,14 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
       const bvh = buildSceneBvh({ vertices: Float32Array.from(vertices), indices: Uint32Array.from(indices), draws })
       return [upload(bvh.triangles, GPUBufferUsage.STORAGE), upload(bvh.nodes, GPUBufferUsage.STORAGE)] as const
     }
-    async function create(scene: Fixture, direction: number[], projectionMode?: 'continuous', side?: BlockerSide) {
+    async function create(scene: Fixture, direction: number[], projectionMode?: 'continuous', side?: BlockerSide,
+      collectIrradiance = false) {
       const buffer = upload(Float32Array.of(...direction, 0.5, 0, 0, 1, 0), GPUBufferUsage.STORAGE)
       return keep(await createExportTransport(device, { buffer, lens }, ...geometry(scene, side), undefined, signal,
-        undefined, projectionMode && { projectionMode, relativeIOR: 1.7 }))
+        undefined, projectionMode && { projectionMode, relativeIOR: 1.7, collectIrradiance }))
     }
     type Transport = Awaited<ReturnType<typeof create>>
-    async function capture(transport: Transport, z: number, id: number, metal = false) {
+    async function capture(transport: Transport, z: number, id: number, metal = false, irradiance?: GPUTexture) {
       const encoder = device.createCommandEncoder()
       const attachment = (view: GPUTextureView, clearValue: GPUColor): GPURenderPassColorAttachment =>
         ({ view, clearValue, loadOp: 'clear', storeOp: 'store' })
@@ -98,9 +99,11 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
       device.queue.submit([encoder.finish()])
       const output = target(transport.format, GPUTextureUsage.COPY_SRC)
       await transport.render(frame, { albedo, normal, object, material, depth, direct: output.createView(),
-        width: size, height: size },
+        width: size, height: size, irradiance: irradiance?.createView() },
         vp, true, signal)
-
+      return readRed(output)
+    }
+    async function readRed(output: GPUTexture) {
       const bytesPerRow = size * 16
       const read = keep(device.createBuffer({ size: bytesPerRow * size,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }))
@@ -154,6 +157,16 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
     const splitBack = flux(await capture(continuousSplit, receiverZ, 1))
     if (Math.abs(splitFront - 0.125) > 0.006 || Math.abs(splitBack - 0.375) > 0.006) {
       throw Error(`Continuous projection leaked energy across depth layers: front=${splitFront}, back=${splitBack}`)
+    }
+    // Identical visible light reaches matte and metallic receivers, even where
+    // their direct radiance differs sharply. The front blocker still casts a shadow.
+    const layered = await create('split', [0,0,1], 'continuous', 'front', true)
+    const incident = target(layered.format, GPUTextureUsage.COPY_SRC)
+    const metallic = await capture(layered, receiverZ, 1, true, incident)
+    const received = await readRed(incident)
+    if (Math.abs(metallic[i] - peak) > 0.03 * peak || Math.abs(received[i] - 1 / Math.PI) > 0.002 ||
+        received[corner] > 1e-5 || Math.abs(flux(received) - splitBack) > 0.002) {
+      throw Error('Export irradiance must follow beam visibility and energy independently of the BRDF.')
     }
     const smoothSliver = await capture(await create('sliver', [0, 0, 1], 'continuous'), receiverZ, 1)
     if (smoothSliver[14 + size * 8] > 1e-5 || smoothSliver[18 + size * 8] < 0.30) {

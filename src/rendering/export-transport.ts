@@ -34,6 +34,7 @@ interface TileTargets {
   object: GPUTextureView
   material: GPUTextureView
   direct: GPUTextureView
+  irradiance?: GPUTextureView
 }
 
 // AABB/frustum test in optical coordinates. All source faces in a block form
@@ -72,7 +73,7 @@ function buffer(binding: number, resource: GPUBuffer): GPUBindGroupEntry {
 export async function createExportTransport(
   device: GPUDevice, field: TriangleBeamField, triangles: GPUBuffer, nodes: GPUBuffer,
   colorFilter: GPUTextureView | undefined, signal: AbortSignal, progress?: (fraction: number) => void,
-  options?: { projectionMode: ProjectionMode; relativeIOR: number },
+  options?: { projectionMode: ProjectionMode; relativeIOR: number; collectIrradiance?: boolean },
 ) {
   signal.throwIfAborted()
   const { lens } = field
@@ -219,24 +220,29 @@ export async function createExportTransport(
       { binding: 7, visibility: F, texture: { sampleType: 'uint' } },
     ] })
     const layout = device.createPipelineLayout({ bindGroupLayouts: [frameLayout, fieldLayout, sceneLayout] })
-    const native = `@fragment fn exportFragment(input: ExportSplat) -> @location(0) vec4f { return exportRadiance(input); }`
+    const collectIrradiance = options?.collectIrradiance === true
+    const native = collectIrradiance
+      ? '@fragment fn exportFragment(input: ExportSplat) -> ExportLight { return exportRadiance(input); }'
+      : '@fragment fn exportFragment(input: ExportSplat) -> @location(0) vec4f { return exportRadiance(input).direct; }'
     const module = device.createShaderModule({
       label: 'Export finite beam BRDF and visibility',
       code: [sharedCode, '@group(2) @binding(2) var<storage, read> hitIds: array<vec4u>;',
-        coverage, splat, blend ? native : atomic].join('\n'),
+        `const collectIrradiance = ${collectIrradiance};`, coverage, splat, blend ? native : atomic].join('\n'),
     })
     const format = 'rgba32float'
+    const outputs: GPUColorTargetState[] = [{ format }]
+    if (collectIrradiance) outputs.push({ format })
     const add: GPUBlendComponent = { operation: 'add', srcFactor: 'one', dstFactor: 'one' }
     const resolveSums = blend ? undefined : await device.createRenderPipelineAsync({
       label: 'Resolve atomic export radiance', layout,
       vertex: { module, entryPoint: 'resolveSumVertex' },
-      fragment: { module, entryPoint: 'resolveSumFragment', targets: [{ format }] },
+      fragment: { module, entryPoint: collectIrradiance ? 'resolveBothSums' : 'resolveSumFragment', targets: outputs },
     })
     let sums: GPUBuffer | undefined
     const contention = blend ? undefined : allocate('Export contention readback', 4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
     let sceneGroup: GPUBindGroup | undefined
     async function groupFor(width: number, height: number) {
-      const bytes = width * height * 12 + 4 // final u32 is the contention flag
+      const bytes = width * height * (collectIrradiance ? 24 : 12) + 4 // final u32 is the contention flag
       if (!blend && (!sums || sums.size < bytes)) {
         if (bytes > device.limits.maxStorageBufferBindingSize) throw new Error('The export tile is too large for this GPU.')
         sums?.destroy()
@@ -260,7 +266,7 @@ export async function createExportTransport(
           label: 'Export radiance per optical direction', layout,
           vertex: { module, entryPoint: 'exportVertex' },
           fragment: { module, entryPoint: 'exportFragment', constants: { materialLighting: Number(materialLighting) },
-            targets: [blend ? { format, blend: { color: add, alpha: add } } : { format, writeMask: 0 }] },
+            targets: blend ? outputs.map(target => ({ ...target, blend: { color: add, alpha: add } })) : [{ format, writeMask: 0 }] },
           primitive: { topology: 'triangle-strip' },
         })
         pipelines.set(materialLighting, result)
@@ -274,6 +280,9 @@ export async function createExportTransport(
         abort: AbortSignal, onProgress?: (fraction: number) => void,
       ) {
         abort.throwIfAborted()
+        if (collectIrradiance !== !!targets.irradiance) throw new Error('Export irradiance target does not match transport settings.')
+        const outputViews = targets.irradiance ? [targets.direct, targets.irradiance] : [targets.direct]
+        const drawViews = blend ? outputViews : [targets.direct]
         const pipeline = await getPipeline(materialLighting)
         const scene = await groupFor(targets.width, targets.height)
         if (receiverIds?.width !== targets.width || receiverIds.height !== targets.height) {
@@ -311,10 +320,10 @@ export async function createExportTransport(
           abort.throwIfAborted()
           const encoder = device.createCommandEncoder()
           if (clear && sums) encoder.clearBuffer(sums)
-          const pass = encoder.beginRenderPass({ colorAttachments: [{
-            view: targets.direct, storeOp: blend ? 'store' : 'discard',
-            loadOp: clear || !blend ? 'clear' : 'load', clearValue: [0, 0, 0, 0],
-          }] })
+          const pass = encoder.beginRenderPass({ colorAttachments: drawViews.map<GPURenderPassColorAttachment>(view => ({
+            view, storeOp: blend ? 'store' : 'discard', loadOp: clear || !blend ? 'clear' : 'load',
+            clearValue: [0, 0, 0, 0],
+          })) })
           pass.setPipeline(pipeline)
           pass.setBindGroup(0, frameGroup)
           pass.setBindGroup(1, fieldGroup)
@@ -330,9 +339,9 @@ export async function createExportTransport(
           }
           pass.end()
           if (resolveSums && sums && contention && range === ranges.length) {
-            const resolve = encoder.beginRenderPass({ colorAttachments: [{
-              view: targets.direct, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store',
-            }] })
+            const resolve = encoder.beginRenderPass({ colorAttachments: outputViews.map<GPURenderPassColorAttachment>(view => ({
+              view, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store',
+            })) })
             resolve.setPipeline(resolveSums)
             resolve.setBindGroup(0, frameGroup)
             resolve.setBindGroup(1, fieldGroup)

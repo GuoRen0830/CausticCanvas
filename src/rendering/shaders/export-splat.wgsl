@@ -212,7 +212,12 @@ fn onReceiverPlane(point: vec3f, plane: vec4f) -> bool {
   return abs(dot(point,plane.xyz) + plane.w) <= max(1e-7, 8.0 * 1.192093e-7 * scale);
 }
 
-fn exportRadiance(input: ExportSplat) -> vec4f {
+struct ExportLight {
+  @location(0) direct: vec4f,
+  @location(1) irradiance: vec4f,
+}
+
+fn exportRadiance(input: ExportSplat) -> ExportLight {
   let pixel = vec2i(input.position.xy);
   let visible = textureLoad(sceneObject, pixel, 0);
   if (visible.r == 0u) { discard; }
@@ -291,5 +296,11 @@ fn exportRadiance(input: ExportSplat) -> vec4f {
     let n = normalize((textureLoad(normalAndFloor, pixel, 0).xyz * 255.0 - 128.0) / 127.0);
     response = directBrdf(base, n, l, v, physical.r, physical.g);
   }
-  return vec4f(covered.z * fluxDensity * vec3f(1.0,0.97,0.92) * response, 0.0);
+  var light: ExportLight;
+  light.direct = vec4f(covered.z * fluxDensity * vec3f(1.0,0.97,0.92) * response, 0.0);
+  if (collectIrradiance) {
+    // Unit-albedo Lambertian response isolates the incident light from the material.
+    light.irradiance = vec4f(covered.z * fluxDensity * ngl / 3.14159265, 0.0);
+  }
+  return light;
 }

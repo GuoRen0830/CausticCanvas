@@ -11,6 +11,7 @@ export interface ImageExportRequest {
   height: number
   signal: AbortSignal
   projectionMode: ProjectionMode
+  ripples: number
 }
 
 export function getExportSize(aspect: number, longEdge: number) {
@@ -58,6 +59,8 @@ export function createImageExport(options: {
   const form = document.querySelector<HTMLFormElement>('#export-form')!
   const size = document.querySelector<HTMLSelectElement>('#export-size')!
   const smoothProjection = document.querySelector<HTMLInputElement>('#export-smooth-projection')!
+  const ripples = document.querySelector<HTMLInputElement>('#export-ripples')!
+  const ripplesValue = document.querySelector<HTMLElement>('#export-ripples-value')!
   const submit = document.querySelector<HTMLButtonElement>('#export-submit')!
   const cancelButton = document.querySelector<HTMLButtonElement>('#export-cancel')!
   const spinner = document.querySelector<HTMLSpanElement>('#export-spinner')!
@@ -68,6 +71,12 @@ export function createImageExport(options: {
 
   function clearError() {
     errorMessage.textContent = ''
+  }
+
+  function showRipples() {
+    const percent = ripples.value + '%'
+    ripples.ariaValueText = percent
+    ripplesValue.textContent = percent
   }
 
   function cancel() {
@@ -81,6 +90,7 @@ export function createImageExport(options: {
     const current = getScene()
     open.disabled = !current || !!job
     size.disabled = smoothProjection.disabled = submit.disabled = !!job
+    ripples.disabled = !!job || !smoothProjection.checked
     spinner.hidden = !job
     if (!current) { cancel(); return }
     if (job) return
@@ -102,6 +112,7 @@ export function createImageExport(options: {
     if (job || !scene || !dialog.open || signal.aborted) return
     const { width, height } = getExportSize(scene.aspect, Number(size.value))
     const projectionMode: ProjectionMode = smoothProjection.checked ? 'continuous' : 'face'
+    const rippleStrength = smoothProjection.checked ? ripples.valueAsNumber / 100 : 1
     const request = new AbortController()
     job = request
     clearError()
@@ -110,7 +121,7 @@ export function createImageExport(options: {
     cancelButton.focus()
     let downloaded = false
     try {
-      const image = await render({ width, height, signal: request.signal, projectionMode })
+      const image = await render({ width, height, signal: request.signal, projectionMode, ripples: rippleStrength })
       request.signal.throwIfAborted()
       if (image.width !== width || image.height !== height) throw new Error('The rendered image has unexpected dimensions.')
       const blob = await encodeExportPng(image, request.signal)
@@ -142,7 +153,8 @@ export function createImageExport(options: {
     if (!open.disabled) dialog.showModal()
   }, { signal })
   size.addEventListener('change', clearError, { signal })
-  smoothProjection.addEventListener('change', clearError, { signal })
+  smoothProjection.addEventListener('change', () => { clearError(); refresh() }, { signal })
+  ripples.addEventListener('input', () => { clearError(); showRipples() }, { signal })
   cancelButton.addEventListener('click', cancel, { signal })
   dialog.addEventListener('cancel', event => { event.preventDefault(); cancel() }, { signal })
   dialog.addEventListener('click', event => {
@@ -153,6 +165,7 @@ export function createImageExport(options: {
   form.addEventListener('submit', event => { event.preventDefault(); void start() }, { signal })
   window.addEventListener('resize', refresh, { signal })
   signal.addEventListener('abort', () => { cancel(); releaseDownload(); open.disabled = true }, { once: true })
+  showRipples()
   refresh()
   return { refresh, cancel }
 }

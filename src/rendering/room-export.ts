@@ -3,6 +3,7 @@ import type { ForwardResult } from '../contracts'
 import { createBeamFrame, type EnvironmentColor } from './beam-frame'
 import { createDepthOfField, depthOfFieldPadding, type FocusSettings } from './depth-of-field'
 import { createExportTransport } from './export-transport'
+import { createRippleFilter, rippleFilterPadding } from './ripple-filter'
 import { createRoomLightPaths, defaultBeamAppearance, type BeamAppearance } from './room-light-paths'
 import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
 import type { createSceneRenderer } from './scene-renderer'
@@ -34,6 +35,7 @@ interface ExportRequest {
   viewProjection: Mat4
   signal: AbortSignal
   projectionMode?: ProjectionMode
+  ripples?: number
   depthOfField?: FocusSettings
   onProgress?: (fraction: number, stage?: string) => void
   tileSize?: number
@@ -59,7 +61,14 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
   // GPU allocations depend on just one tile, including for portrait and 4K images.
   const focus = request.depthOfField
   const useFocus = focus && Number.isFinite(focus.focusDistance) && focus.focusDistance > 0 && focus.strength > 0
-  const padding = useFocus ? depthOfFieldPadding(height, focus.strength) : 0
+  const projectionMode = request.projectionMode ?? 'continuous'
+  const requestedRipples = request.ripples ?? 1
+  const ripples = Number.isFinite(requestedRipples) ? Math.max(0, Math.min(1, requestedRipples)) : 1
+  const filterRipples = projectionMode === 'continuous' && ripples < 1
+  const imageEdge = Math.max(width, height)
+  // Focus gathers the already ripple-adjusted image, so the two supports add.
+  const padding = (useFocus ? depthOfFieldPadding(height, focus.strength) : 0) +
+    (filterRipples ? rippleFilterPadding(imageEdge) : 0)
   const maxTextureEdge = Math.min(768, Math.floor(device.limits.maxTextureDimension2D / 2))
   // Distribute remainder pixels across tiles. Only the last row/column can
   // contain padding, even when the image is just one pixel wider than a tile.
@@ -106,7 +115,7 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
     onProgress?.(0, 'Preparing light transport')
     const transport = own(await createExportTransport(device, room.result.beams, hits.triangles, hits.nodes,
       room.colorFilter, signal, fraction => onProgress?.(0.2 * fraction, 'Preparing light transport'),
-      { projectionMode: request.projectionMode ?? 'continuous', relativeIOR: room.relativeIOR }))
+      { projectionMode, relativeIOR: room.relativeIOR, collectIrradiance: filterRipples }))
     signal.throwIfAborted()
     const materialLighting = !!room.geometry.materials?.size
     const frame = own(createBeamFrame(device, room.opticalToWorld, 'Export beam frame', room.geometry.referenceFromOptical))
@@ -121,7 +130,10 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
       material: target('Export materials', 'rg32uint').createView(),
       depth: target('Export camera depth', 'depth24plus').createView(),
       direct: target('Export direct radiance', transport.format).createView(),
+      irradiance: filterRipples ? target('Export incident irradiance', transport.format).createView() : undefined,
     }
+    const rippleFilter = targets.irradiance ? own(createRippleFilter(device, renderWidth, renderHeight,
+      imageEdge, cameraVP, { irradiance: targets.irradiance, object: targets.object, depth: targets.depth })) : undefined
     const resolved = own(device.createTexture({ label: 'Resolved sRGB export tile', size: [renderWidth, renderHeight],
       format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC |
         (useFocus ? GPUTextureUsage.TEXTURE_BINDING : 0) }))
@@ -139,6 +151,7 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
       { binding: 2, visibility, texture: {} }, { binding: 3, visibility, texture: {} },
       { binding: 4, visibility, texture: { sampleType: 'unfilterable-float' } },
       { binding: 6, visibility, texture: { sampleType: 'uint' } },
+      ...(rippleFilter ? [{ binding: 8, visibility, texture: { sampleType: 'unfilterable-float' as const } }] : []),
     ] })
     const pathLayout = device.createBindGroupLayout({ entries: [3, 4].map(binding => ({
       binding, visibility, texture: {},
@@ -146,14 +159,16 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
     const pipeline = await device.createRenderPipelineAsync({
       label: 'Resolve four HDR samples to sRGB', layout: device.createPipelineLayout({ bindGroupLayouts: [layout, pathLayout] }),
       vertex: { module, entryPoint: 'fullscreenVS' },
-      fragment: { module, entryPoint: 'resolveExport', targets: [{ format: 'rgba8unorm' }], constants: {
+      fragment: { module, entryPoint: rippleFilter ? 'resolveWithRipples' : 'resolveExport', targets: [{ format: 'rgba8unorm' }], constants: {
         materialLighting: Number(materialLighting), encodeCanvas: 1, showPaths: Number(room.lightPathsVisible),
+        ...(rippleFilter ? { rippleStrength: ripples } : {}),
       } },
     })
     const group = device.createBindGroup({ layout, entries: [
       { binding: 0, resource: { buffer: frame.uniform } }, { binding: 7, resource: { buffer: tile } },
       { binding: 2, resource: targets.normal }, { binding: 3, resource: targets.albedo },
       { binding: 4, resource: targets.direct }, { binding: 6, resource: targets.material },
+      ...(rippleFilter ? [{ binding: 8, resource: rippleFilter.gain }] : []),
     ] })
     const paths = room.lightPathsVisible ? own(createRoomLightPaths(device, pathLayout, frame.referenceRotation, true)) : undefined
     // WebGPU requires bindings even when the no-paths specialization skips both reads.
@@ -194,6 +209,7 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
           fraction => onProgress?.(0.2 + 0.8 * (completed + fraction * 0.9) / tileCount, stage))
         signal.throwIfAborted()
         const resolve = device.createCommandEncoder({ label: 'Export tile resolve' })
+        rippleFilter?.encode(resolve)
         const pathGroup = paths ? paths.prepare(resolve, color, targets.depth, frame.localVP, frame.inverseLocalVP,
           room.result, transport.offsets, room.incidentIrradiance, room.relativeIOR, false,
           room.beamAppearance ?? defaultBeamAppearance, room.colorFilter, 0, transport.cornerView) : noPaths!

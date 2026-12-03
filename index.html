@@ -49,6 +49,11 @@
             <span>Smooth projection</span>
             <input type="checkbox" role="switch" id="export-smooth-projection" checked />
           </label>
+          <label class="export-field" for="export-ripples">
+            <span>Ripples</span>
+            <input type="range" id="export-ripples" min="0" max="100" value="100" aria-valuetext="100%" />
+            <span id="export-ripples-value" aria-hidden="true">100%</span>
+          </label>
           <p id="export-error" role="alert"></p>
           <div class="export-actions">
             <span id="export-spinner" role="progressbar" aria-label="Exporting PNG" hidden></span>

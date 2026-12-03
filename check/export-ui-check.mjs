@@ -11,11 +11,18 @@ test('export supports cancel and retry and snapshots the chosen projection for t
   for (const [, id] of page.matchAll(/id="(export-[\w-]+)"/g)) controls.set('#' + id, new EventTarget())
   const control = name => controls.get('#export-' + name)
   const dialog = control('dialog'), size = control('size'), spinner = control('spinner')
-  const smooth = control('smooth-projection')
+  const smooth = control('smooth-projection'), ripples = control('ripples')
   const dialogMarkup = page.match(/<dialog id="export-dialog"[\s\S]*?<\/dialog>/)[0]
   const switchMarkup = dialogMarkup.match(/<input[^>]*id="export-smooth-projection"[^>]*>/)[0]
   smooth.checked = /\bchecked\b/.test(switchMarkup)
   assert.equal(smooth.checked, true, 'Smooth projection should start enabled in Export')
+  const slider = dialogMarkup.match(/<input[^>]*id="export-ripples"[^>]*>/)[0]
+  assert.match(slider, /type="range"/)
+  assert.match(slider, /min="0"/)
+  assert.match(slider, /max="100"/)
+  ripples.value = slider.match(/value="(\d+)"/)[1]
+  Object.defineProperty(ripples, 'valueAsNumber', { get: () => Number(ripples.value) })
+  assert.equal(ripples.valueAsNumber, 100)
   assert.doesNotMatch(page.match(/<fieldset id="room-options"[\s\S]*?<\/fieldset>/)[0], /projection/i)
   dialog.showModal = () => { dialog.open = true }
   dialog.close = () => { dialog.open = false }
@@ -53,6 +60,8 @@ test('export supports cancel and retry and snapshots the chosen projection for t
     assert.equal(size.disabled, true)
     assert.equal(smooth.disabled, true)
     assert.equal(request.projectionMode, 'continuous')
+    assert.equal(request.ripples, 1)
+    assert.equal(ripples.disabled, true)
 
     const image = { width: 2048, height: 1024 }
     complete(image)
@@ -86,9 +95,16 @@ test('export supports cancel and retry and snapshots the chosen projection for t
     assert.equal(spinner.hidden, true)
 
     current = { ...current, materialMode: 'pbr' }
+    ripples.value = '35'
+    ripples.dispatchEvent(new Event('input'))
+    assert.equal(control('ripples-value').textContent, '35%')
+    assert.equal(ripples.ariaValueText, '35%')
     smooth.checked = false
+    smooth.dispatchEvent(new Event('change'))
+    assert.equal(ripples.disabled, true)
     click('image'); submit()
     assert.equal(request.projectionMode, 'face')
+    assert.equal(request.ripples, 1)
     // The PNG name and render use one snapshot even if the DOM changes during encoding.
     smooth.checked = true
     complete(image)
@@ -96,8 +112,14 @@ test('export supports cancel and retry and snapshots the chosen projection for t
     finishEncoding(new Blob(['pbr'], { type: 'image/png' }))
     await setImmediate()
     assert.equal(saves[1].name, 'Harbor-pbr-face-2048x1024.png')
-    click('image'); submit()
+    click('image')
+    assert.equal(ripples.disabled, false)
+    submit()
     assert.equal(request.projectionMode, 'continuous')
+    assert.equal(request.ripples, 0.35)
+    ripples.value = '0'
+    ripples.dispatchEvent(new Event('input'))
+    assert.equal(request.ripples, 0.35)
     complete(image)
     await setImmediate()
     finishEncoding(new Blob(['continuous'], { type: 'image/png' }))

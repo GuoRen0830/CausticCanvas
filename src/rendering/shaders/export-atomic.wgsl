@@ -18,16 +18,21 @@ fn accumulateChannel(index: u32, term: f32) {
 }
 
 fn sumOffset(p: vec2f) -> u32 {
-  return 3u * (u32(p.y) * u32(frame.targetSize.x) + u32(p.x));
+  return select(3u, 6u, collectIrradiance) * (u32(p.y) * u32(frame.targetSize.x) + u32(p.x));
+}
+
+fn accumulateRGB(first: u32, rgb: vec3f) {
+  accumulateChannel(first, rgb.x);
+  accumulateChannel(first + 1u, rgb.y);
+  accumulateChannel(first + 2u, rgb.z);
 }
 
 @fragment
 fn exportFragment(input: ExportSplat) -> @location(0) vec4f {
-  let radiance = exportRadiance(input);
+  let light = exportRadiance(input);
   let first = sumOffset(input.position.xy);
-  accumulateChannel(first, radiance.x);
-  accumulateChannel(first + 1u, radiance.y);
-  accumulateChannel(first + 2u, radiance.z);
+  accumulateRGB(first, light.direct.rgb);
+  if (collectIrradiance) { accumulateRGB(first + 3u, light.irradiance.rgb); }
   return vec4f(0);
 }
 
@@ -37,9 +42,18 @@ fn resolveSumVertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(xy[i], 0, 1);
 }
 
-@fragment
-fn resolveSumFragment(@builtin(position) p: vec4f) -> @location(0) vec4f {
-  let i = sumOffset(p.xy);
+fn readRGB(i: u32) -> vec4f {
   return vec4f(bitcast<f32>(atomicLoad(&pixelSums[i])), bitcast<f32>(atomicLoad(&pixelSums[i+1u])),
                bitcast<f32>(atomicLoad(&pixelSums[i+2u])), 0.0);
+}
+
+@fragment
+fn resolveSumFragment(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  return readRGB(sumOffset(p.xy));
+}
+
+@fragment
+fn resolveBothSums(@builtin(position) p: vec4f) -> ExportLight {
+  let i = sumOffset(p.xy);
+  return ExportLight(readRGB(i), readRGB(i + 3u));
 }

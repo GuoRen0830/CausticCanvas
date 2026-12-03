@@ -176,6 +176,51 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
       if (rgba.some((v,i) => Math.abs(v-tiled.data[i]) > 1)) throw Error('PNG encoding changed the Room colors.')
     } finally { bitmap.close() }
 
+    // Alternating flux on a single receiver isolates the ripple filter from
+    // geometry, solver changes, and the purely red/green paint boundary.
+    const stripeMap = device.createTexture({ size: [16, 2], format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    try {
+      const texels = new Uint8Array(16 * 2 * 4)
+      for (let y = 0; y < 2; y++) {
+        for (let x = 0; x < 16; x++) {
+          const i = (16 * y + x) * 4
+          texels[i + y] = x % 2 ? 255 : 144
+          texels[i + 3] = 255
+        }
+      }
+      device.queue.writeTexture({ texture: stripeMap }, texels, { bytesPerRow: 64 }, [16, 2])
+      const stripes = { ...source, colorFilter: stripeMap.createView() }
+      const smooth = { ...request, projectionMode: 'continuous' as const }
+      const original = await renderRoomExport(device, stripes, smooth)
+      const full = await renderRoomExport(device, stripes, { ...smooth, ripples: 1 })
+      const half = await renderRoomExport(device, stripes, { ...smooth, ripples: 0.5 })
+      const reduced = await renderRoomExport(device, stripes, { ...smooth, ripples: 0 })
+      const chunks = await renderRoomExport(device, stripes, { ...smooth, ripples: 0, tileSize: 19 })
+      const ignored = await renderRoomExport(device, colored, { ...request, ripples: 0 })
+      if (full.data.some((v,i) => v !== original.data[i]) || ignored.data.some((v,i) => v !== single.data[i])) {
+        throw Error('Ripples changed the default smooth export or the original face projection.')
+      }
+      if (chunks.data.some((v,i) => Math.abs(v - reduced.data[i]) > 2)) {
+        throw Error('Ripple reduction changed across export tile boundaries.')
+      }
+      function stripeContrast(image: ImageData) {
+        let squared = 0
+        for (const [y, channel] of [[12, 0], [37, 1]]) {
+          for (let x = 4; x < image.width - 4; x++) {
+            if (pixel(image, x, y, 1 - channel) > 1) throw Error('Ripple control changed the painted color.')
+            squared += (pixel(image, x, y, channel) - pixel(image, x-1, y, channel)) ** 2
+          }
+        }
+        return squared
+      }
+      const high = stripeContrast(original), mid = stripeContrast(half), low = stripeContrast(reduced)
+      if (!(high > 100 && mid < 0.98 * high && low < 0.98 * mid)) {
+        throw Error(`Ripple slider did not progressively reduce fine detail: ${high}, ${mid}, ${low}.`)
+      }
+      report('PASS ripple contrast, painted colors, tile boundaries, and full-strength/face bypass')
+    } finally { stripeMap.destroy() }
+
     // From this angle the plate is edge-on. Row 9 crosses the prism and
     // row 24 crosses only the colored air between the prism and the plate.
     const side = mat4.create(10,0,0,0, 0,0,3,0, 0,-18,0,0, 0,0.65,0.5,1)
