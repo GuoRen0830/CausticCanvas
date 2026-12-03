@@ -23,6 +23,7 @@ export function checkDrawingRecovery(report: (line: string) => void) {
     return first.values.every((v, i) => v === second.values[i])
       && Boolean(first.colors) === Boolean(second.colors)
       && (!first.colors || first.colors.every((v, i) => v === second.colors![i]))
+      && first.values.every((_, i) => (first.gains?.[i] ?? 1) === (second.gains?.[i] ?? 1))
   }
   try {
     pad.setBrush(0.28)
@@ -105,5 +106,65 @@ export function checkDrawingRecovery(report: (line: string) => void) {
     restore()
     if (!matches(soft, target!)) throw new Error('More pointer samples or recovery changed the soft stroke.')
     report('PASS brush hardness profiles and soft stroke sampling')
+
+    pad.clear()
+    pad.setColor('#ffaf24')
+    pad.setHardness(1)
+    pad.setBrush(18 / size.height)
+    stroke('pointerdown', 4.5, 16.5)
+    stroke('pointerup', 28.5, 16.5)
+    const original = target!
+    const gain = (t: TargetImage, x: number, y: number) => t.gains?.[y * size.width + x] ?? 1
+    pad.setRelight(true)
+    pad.setExposure(-3.2)
+    pad.setHardness(0)
+    pad.setBrush(10 / size.height)
+    stroke('pointerdown', 8.5, 16.5)
+    stroke('pointermove', 12.5, 16.5)
+    stroke('pointermove', 8.5, 16.5)
+    stroke('pointerup', 12.5, 16.5)
+    const dim = target!
+    if (dim.version !== original.version || dim.colorVersion === original.colorVersion ||
+        dim.values.some((v, i) => v !== original.values[i]) ||
+        !dim.colors?.every((v, i) => v === original.colors![i])) {
+      throw new Error('Relighting must update color separately from pigment, coverage and the optimizer.')
+    }
+    const centerGain = gain(dim, 10, 16), edgeGain = gain(dim, 10, 21)
+    if (Math.abs(centerGain - 2 ** -3.2) > 0.001 || !(centerGain < edgeGain && edgeGain < 1) ||
+        gain(dim, 25, 16) !== 1 || gain(dim, 10, 1) !== 1) {
+      throw new Error('The local exposure brush did not retain the selected gain, feather or its spatial mask.')
+    }
+    pad.setHardness(1)
+    pad.setExposure(2)
+    stroke('pointerdown', 10.5, 16.5)
+    restore()
+    const bright = target!
+    if (gain(bright, 10, 16) !== 4 || gain(bright, 25, 16) !== 1) {
+      throw new Error('Interrupted high-dynamic-range relighting was lost on recovery.')
+    }
+    pad.setRelight(true)
+    pad.setExposure(0)
+    pad.setBrush(10 / size.height)
+    stroke('pointerdown', 10.5, 16.5)
+    stroke('pointerup', 10.5, 16.5)
+    if (gain(target!, 10, 16) !== 1) throw new Error('Zero EV must restore the original local brightness.')
+    pad.undo()
+    if (!matches(bright, target!)) throw new Error('Undo lost a gain above one.')
+    pad.setRecolor(true)
+    pad.setColor('#305ddc')
+    stroke('pointerdown', 10.5, 16.5)
+    stroke('pointerup', 10.5, 16.5)
+    if (gain(target!, 10, 16) !== 4 || matches(bright, target!)) throw new Error('Recolor lost local exposure.')
+    pad.undo()
+    pad.clear()
+    if (target!.gains?.some(v => v !== 1)) throw new Error('Clear retained a local exposure adjustment.')
+    restore()
+    pad.undo()
+    if (!matches(bright, target!)) throw new Error('Undo after Clear and recovery lost the HDR drawing.')
+    pad.undo()
+    if (!matches(dim, target!)) throw new Error('Recovered HDR stroke history lost the previous local exposure.')
+    pad.undo()
+    if (!matches(original, target!)) throw new Error('Undo did not restore the original unexposed brush.')
+    report('PASS local HDR exposure, isolated soft edges, neutral reset, recolor, Undo, Clear and interrupted recovery')
   } finally { pad.destroy() }
 }

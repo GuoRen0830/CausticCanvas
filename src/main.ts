@@ -31,6 +31,8 @@ async function readImportedModel(model: File, files: File[], signal: AbortSignal
 const pageLifetime = new AbortController()
 if (import.meta.hot) import.meta.hot.dispose(() => pageLifetime.abort())
 
+type BrushMode = 'paint' | 'recolor' | 'relight'
+
 interface SessionRecovery {
   source: BundledScene | File
   files: File[]
@@ -38,7 +40,7 @@ interface SessionRecovery {
   view: BeamView
   roomPose?: CameraPose
   debugPose?: CameraPose
-  recolor?: boolean
+  brushMode?: BrushMode
 }
 
 function offerRecovery(message: string, details: unknown, recovery: SessionRecovery) {
@@ -81,7 +83,9 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   const brushSize = element('brush-size', 'input')
   const brushHardness = element('brush-hardness', 'input')
   const brushColor = element('brush-color', 'input'), swatches = element('brush-swatches', 'div')
-  const recolor = element('recolor', 'button')
+  const recolor = element('recolor', 'button'), relight = element('relight', 'button')
+  const exposureControl = element('exposure-control', 'label')
+  const brushExposure = element('brush-exposure', 'input'), exposureValue = element('exposure-value', 'span')
   const debugControl = element('debug-control', 'div')
   const debugLegend = element('debug-legend', 'output')
   const roomOptions = element('room-options', 'fieldset')
@@ -114,6 +118,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   let active: SceneSession | undefined
   let frameLoop: ReturnType<typeof createFrameLoop> | undefined
   let pad: ReturnType<typeof createDrawingPad> | undefined
+  let brushMode: BrushMode = 'paint'
   let camera: ReturnType<typeof createFreeCamera> | undefined
   let hasTarget = false, optimizationDone = false, switching = false
   let runStarted = 0, runTimer: number | undefined
@@ -195,6 +200,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     panel.classList.remove('is-working')
     importButton.disabled = folderButton.disabled = true
     sceneSelect.disabled = roomOptions.disabled = true
+    recolor.disabled = relight.disabled = brushExposure.disabled = true
     frameLoop?.destroy()
     camera?.destroy()
     pad?.destroy()
@@ -207,7 +213,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     const snapshot: SessionRecovery = activeFiles && pad ? {
       ...activeFiles, drawing: pad.snapshot(), view: currentView,
       roomPose: camera?.savedPose(roomFraming), debugPose: camera?.savedPose(sceneFraming),
-      recolor: recolor.getAttribute('aria-pressed') === 'true',
+      brushMode,
     } : recovery ?? { source: initialScene, files: [], view: initialView }
     lifetime.abort()
     causticStatus.textContent = 'Computation stopped.'
@@ -333,11 +339,29 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   undoButton.addEventListener('click', () => pad?.undo(), events)
   brushSize.addEventListener('input', () => pad?.setBrush(Number(brushSize.value)), events)
   brushHardness.addEventListener('input', () => pad?.setHardness(brushHardness.valueAsNumber / 100), events)
+  function setBrushMode(mode: BrushMode) {
+    brushMode = mode
+    recolor.setAttribute('aria-pressed', String(mode === 'recolor'))
+    relight.setAttribute('aria-pressed', String(mode === 'relight'))
+    exposureControl.hidden = mode !== 'relight'
+    pad?.setRecolor(mode === 'recolor')
+    pad?.setRelight(mode === 'relight')
+  }
+  function updateExposure() {
+    const ev = brushExposure.valueAsNumber
+    const value = `${ev < 0 ? '−' : ev > 0 ? '+' : ''}${Math.abs(ev)} EV`
+    exposureValue.textContent = value
+    brushExposure.setAttribute('aria-valuetext', value)
+    pad?.setExposure(ev)
+  }
+  updateExposure()
+  brushExposure.addEventListener('input', updateExposure, events)
   const palette = [
     ['White', '#ffffff'], ['Red', '#ff3846'], ['Amber', '#ffaf24'],
     ['Green', '#32dc85'], ['Blue', '#406dff'], ['Violet', '#b35aff'],
   ]
   function selectColor(color: string) {
+    if (brushMode === 'relight') setBrushMode('paint')
     brushColor.value = color
     let custom = true
     for (const button of swatches.querySelectorAll('button')) {
@@ -363,11 +387,8 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   swatches.replaceChildren(swatchButtons)
   selectColor(brushColor.value)
   brushColor.addEventListener('input', () => selectColor(brushColor.value), events)
-  recolor.addEventListener('click', () => {
-    const selected = recolor.getAttribute('aria-pressed') !== 'true'
-    recolor.setAttribute('aria-pressed', String(selected))
-    pad?.setRecolor(selected)
-  }, events)
+  recolor.addEventListener('click', () => setBrushMode(brushMode === 'recolor' ? 'paint' : 'recolor'), events)
+  relight.addEventListener('click', () => setBrushMode(brushMode === 'relight' ? 'paint' : 'relight'), events)
   window.addEventListener('resize', () => frameLoop?.requestFrame(), events)
   // In the stacked layout, a status message or debug legend can move the
   // drawing panel and change the camera viewport while the window is idle.
@@ -499,11 +520,8 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       let lastShapeVersion: number | undefined
       const newPad = createDrawingPad(targetCanvas, fitted, target => {
         hasTarget = next.setTarget(target)
-        recolor.disabled = !hasTarget
-        if (!hasTarget) {
-          recolor.setAttribute('aria-pressed', 'false')
-          pad?.setRecolor(false)
-        }
+        recolor.disabled = relight.disabled = brushExposure.disabled = !hasTarget
+        if (!hasTarget && active === next) setBrushMode('paint')
         if (lastShapeVersion !== target.version) {
           lastShapeVersion = target.version
           optimizationDone = false
@@ -515,14 +533,12 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       newPad.setBrush(Number(brushSize.value))
       newPad.setHardness(brushHardness.valueAsNumber / 100)
       newPad.setColor(brushColor.value)
-      if (saved?.recolor && hasTarget) {
-        recolor.setAttribute('aria-pressed', 'true')
-        newPad.setRecolor(true)
-      }
+      newPad.setExposure(brushExposure.valueAsNumber)
       pad?.destroy()
       active?.destroy()
       pad = newPad
       active = next
+      setBrushMode(hasTarget ? saved?.brushMode ?? 'paint' : 'paint')
       activeFiles = { source, files }
       originalMaps = asset.sourceTextures ? {
         source: asset.sourceTextures, materials: asset.materials,

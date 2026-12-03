@@ -85,7 +85,7 @@ export async function createSceneSession(
     // The forward buffers may be reused. Recompute from the current evaluation,
     // and keep both color textures on the GPU between updates and during camera motion.
     function updateColor(encoder: GPUCommandEncoder, target: TargetImage | null, training: boolean, evaluated: boolean) {
-      if (!target?.colors) {
+      if (!target || (!target.colors && !target.gains)) {
         if (calibration) beams!.setColorFilter(undefined)
         colorFilter = undefined
         if (calibration || evaluated) display!.setImage(result.caustic)
@@ -164,6 +164,9 @@ export async function createSceneSession(
       setTarget(target: TargetImage | null) {
         if (target?.colors && target.colors.length !== 3 * target.values.length) {
           throw new Error('Brush colors must have one RGB triplet per target pixel.')
+        }
+        if (target?.gains && target.gains.length !== target.values.length) {
+          throw new Error('Local exposure must have one gain per target pixel.')
         }
         state.target = target?.values.some((value, i) => value > 0 && designView.surfaceAreas[i] > 0) ? target : null
         if (!state.target) trainingInProgress = false

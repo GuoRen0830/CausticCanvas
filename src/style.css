@@ -305,6 +305,8 @@ h3 {
 }
 
 .color-tools,
+.brush-palette,
+.brush-modes,
 #brush-swatches {
   display: flex;
   align-items: center;
@@ -313,6 +315,7 @@ h3 {
 
 .color-tools {
   flex-wrap: wrap;
+  justify-content: space-between;
   gap: 4px;
 }
 
@@ -380,15 +383,14 @@ h3 {
   outline-offset: 2px;
 }
 
-#recolor {
-  margin-left: auto;
+.brush-modes button {
   padding: 3px 8px;
   border-radius: 6px;
   color: var(--ink-soft);
   font-size: 12px;
 }
 
-#recolor[aria-pressed='true'] {
+.brush-modes button[aria-pressed='true'] {
   border-color: var(--ink);
   background: var(--ink);
   color: var(--panel);
@@ -429,6 +431,16 @@ h3 {
   width: 100%;
   margin: 0;
   accent-color: var(--ink);
+}
+
+#exposure-control {
+  grid-template-columns: 8ch minmax(0, 1fr) 6ch;
+}
+
+#exposure-value {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Thin indeterminate bar while the glass is being shaped. */
@@ -787,7 +799,7 @@ input[role='switch']:checked::before {
 @media (max-width: 360px) {
   #brush-swatches { gap: 0; }
   .color-tools { gap: 2px; }
-  #recolor { padding-inline: 4px; }
+  .brush-modes button { padding-inline: 4px; }
 }
 
 @media (max-width: 560px), (min-width: 761px) and (max-width: 900px) {

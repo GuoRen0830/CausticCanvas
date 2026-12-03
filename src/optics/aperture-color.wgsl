@@ -54,7 +54,8 @@ fn calibrateAperture(in: SourceFace) -> @location(0) vec4f {
       }
     }
   }
-  if (sum.a > 0) { return vec4f(clamp(sum.rgb / sum.a, vec3f(0), vec3f(1)), 1); }
+  // Painted RGB includes linear exposure gain, so a bright white stroke can exceed 1.
+  if (sum.a > 0) { return vec4f(max(sum.rgb / sum.a, vec3f(0)), 1); }
   return fallback;
 }
 

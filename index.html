@@ -66,13 +66,19 @@
         <canvas id="target-canvas" aria-label="Light pattern drawing pad"></canvas>
 
         <div class="color-tools">
-          <div id="brush-swatches" role="group" aria-label="Light colors"></div>
-          <label class="custom-color" title="Choose a custom light color">
-            <input id="brush-color" type="color" value="#ffffff" aria-label="Custom light color" />
-            <span aria-hidden="true">+</span>
-          </label>
-          <button id="recolor" type="button" aria-pressed="false" disabled
-            title="Change the color of existing strokes while preserving their shape">Recolor</button>
+          <div class="brush-palette">
+            <div id="brush-swatches" role="group" aria-label="Light colors"></div>
+            <label class="custom-color" title="Choose a custom light color">
+              <input id="brush-color" type="color" value="#ffffff" aria-label="Custom light color" />
+              <span aria-hidden="true">+</span>
+            </label>
+          </div>
+          <div class="brush-modes" role="group" aria-label="Edit existing light">
+            <button id="recolor" type="button" aria-pressed="false" disabled
+              title="Change the color of existing strokes while preserving their shape">Recolor</button>
+            <button id="relight" type="button" aria-pressed="false" aria-controls="exposure-control" disabled
+              title="Brush exposure onto existing light">Relight</button>
+          </div>
         </div>
 
         <div class="brush-settings">
@@ -83,6 +89,11 @@
           <label class="brush">
             <span>Hardness</span>
             <input id="brush-hardness" aria-label="Brush hardness" type="range" min="0" max="100" value="100" />
+          </label>
+          <label class="brush" id="exposure-control" hidden>
+            <span>Exposure</span>
+            <input id="brush-exposure" aria-label="Exposure" type="range" min="-4" max="2" step="0.1" value="-1" disabled />
+            <span id="exposure-value" aria-hidden="true">−1 EV</span>
           </label>
         </div>
 

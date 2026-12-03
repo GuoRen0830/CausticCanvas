@@ -58,21 +58,26 @@ export function createApertureColor(device: GPUDevice) {
     function uploadTarget(target: TargetImage) {
       if (target === lastTarget && target.version === version && target.colorVersion === colorVersion) return coloring
       if (target.width !== width || target.height !== height || target.values.length !== pixelCount ||
-          (target.colors && target.colors.length !== pixelCount * 3)) {
-        throw new Error('Brush color and coverage must match the scene design view.')
+          (target.colors && target.colors.length !== pixelCount * 3) ||
+          (target.gains && target.gains.length !== pixelCount)) {
+        throw new Error('Brush color, exposure and coverage must match the scene design view.')
       }
       const packed = new Float32Array((pixelCount + 1) * 4)
       const total = [0, 0, 0]
       let area = 0, first = -1, uniform = true
       for (let i = 0; i < pixelCount; i++) {
         const coverage = target.values[i], weight = coverage * design.surfaceAreas[i]
+        const gain = target.gains?.[i] ?? 1
+        // Rays that miss the drawing keep the original mean pigment. Even
+        // a single, uniformly exposed stroke therefore needs hit calibration.
+        if (coverage > 0 && gain !== 1) uniform = false
         if (coverage > 0 && first < 0) first = i
         packed[4 * i + 3] = coverage
         for (let c = 0; c < 3; c++) {
           const channel = target.colors?.[3 * i + c] ?? 1
-          packed[4 * i + c] = channel
+          packed[4 * i + c] = channel * gain
           total[c] += channel * weight
-          if (coverage > 0 && channel !== packed[4 * first + c]) uniform = false
+          if (uniform && coverage > 0 && channel !== packed[4 * first + c]) uniform = false
         }
         area += weight
       }

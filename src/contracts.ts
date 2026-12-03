@@ -66,6 +66,9 @@ export interface TargetImage {
   // Optional unpremultiplied, linear RGB transmission, three floats per pixel
   // in the same row order. Omitted for white light. Coverage stays in values.
   colors?: Float32Array
+  // Optional linear light multiplier per pixel, independent of pigment and coverage.
+  // One is neutral. Both pigment and gain edits advance colorVersion.
+  gains?: Float32Array
   colorVersion?: number
 }
 

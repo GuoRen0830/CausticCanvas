@@ -1,4 +1,5 @@
 import { mat4 } from 'wgpu-matrix'
+import type { TargetImage } from '../src/contracts'
 import { createLens } from '../src/geometry/lens-mesh'
 import { parseObjMesh } from '../src/geometry/obj-mesh'
 import { createApertureColor } from '../src/optics/aperture-color'
@@ -57,12 +58,7 @@ export async function checkColorLight(device: GPUDevice, report: (line: string) 
     const initial = device.createCommandEncoder()
     const result = forward.encode(initial, input)
     device.queue.submit([initial.finish()])
-    const values = new Float32Array(width * height).fill(1)
-    const channels = [[0, 2], [1, 1], [2, 0]]
-    for (const [revision, [left, right]] of channels.entries()) {
-      const colors = new Float32Array(3 * values.length)
-      for (let i = 0; i < values.length; i++) colors[3 * i + (i % width < 44 ? left : right)] = 1
-      const target = { width, height, version: 1, colorVersion: revision + 1, values, colors }
+    async function renderColor(target: TargetImage) {
       const encoder = device.createCommandEncoder()
       const { filter, image } = aperture.update(encoder, result, target, view)
       room.setColorFilter(filter)
@@ -75,7 +71,59 @@ export async function checkColorLight(device: GPUDevice, report: (line: string) 
       pass.end()
       copy(encoder, surface, 0)
       copy(encoder, preview, bytes)
-      const pixels = await read(encoder)
+      return read(encoder)
+    }
+    const row = width * (height / 2)
+    // Invert the Result panel's shared exposure curve to compare linear RGB gains.
+    function resultRGB(pixels: Uint8Array, x: number) {
+      const i = bytes + (row + x) * 4
+      const linear = Array.from(pixels.subarray(i, i + 3), v => {
+        const u = v / 255
+        return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4
+      })
+      return linear.map(c => c / (1 - Math.max(...linear)))
+    }
+    function expectGain(before: Uint8Array, after: Uint8Array, x: number, gain: number) {
+      const original = resultRGB(before, x), edited = resultRGB(after, x)
+      for (let c = 0; c < 3; c++) {
+        const ratio = edited[c] / original[c]
+        if (!(Math.abs(ratio - gain) < 0.06 * gain)) {
+          throw new Error(`Result gain at x=${x}, channel ${c} was ${ratio}; expected ${gain}.`)
+        }
+      }
+      const roomRed = (row + x) * 4
+      const delta = after[roomRed] - before[roomRed]
+      if (gain === 1 ? Math.abs(delta) > 2 : Math.sign(delta) !== Math.sign(gain - 1)) {
+        throw new Error(`Room at x=${x} changed by ${delta} codes for a local gain of ${gain}.`)
+      }
+    }
+    // All painted white pixels have the same gain. Rays landing to the right
+    // miss the artwork entirely and keep their neutral fallback.
+    const masked = Float32Array.from({ length: width * height }, (_, i) => Number(i % width < 48))
+    const white = { width, height, version: 1, values: masked }
+    const neutral = await renderColor(white)
+    const boosted = await renderColor({ ...white, gains: new Float32Array(masked.length).fill(2) })
+    expectGain(neutral, boosted, 36, 2)
+    expectGain(neutral, boosted, 52, 1)
+
+    // The warm pigment's red channel exceeds 1 after a boost. Test all three
+    // channels as well as the untouched stroke and the unpainted fallback.
+    const colors = Float32Array.from({ length: 3 * masked.length }, (_, i) => [0.75, 0.375, 0.1875][i % 3])
+    const warm = { ...white, colors }
+    const unedited = await renderColor(warm)
+    const gains = Float32Array.from(masked, (_, i) => i % width < 39 ? 2 : i % width < 43 ? 0.5 : 1)
+    const edited = await renderColor({ ...warm, gains })
+    for (const [x, gain] of [[36, 2], [41, 0.5], [45, 1], [52, 1]]) {
+      expectGain(unedited, edited, x, gain)
+    }
+    report('PASS local light: white and colored HDR boosts, hue-preserving dimming, untouched strokes and neutral spill')
+
+    const values = new Float32Array(width * height).fill(1)
+    const channels = [[0, 2], [1, 1], [2, 0]]
+    for (const [revision, [left, right]] of channels.entries()) {
+      const colors = new Float32Array(3 * values.length)
+      for (let i = 0; i < values.length; i++) colors[3 * i + (i % width < 44 ? left : right)] = 1
+      const pixels = await renderColor({ width, height, version: 1, colorVersion: revision + 1, values, colors })
       for (const [label, offset] of [['Room', 0], ['Result', bytes]] as const) {
         expectColor(pixels, 36, left, label, offset)
         expectColor(pixels, 52, right, label, offset)
