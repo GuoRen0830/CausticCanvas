@@ -17,6 +17,7 @@
           title="Drag to look · WASD to move · Q/E down/up · Shift to fly faster · Right-drag to pan · Scroll to fly · Double-click to reset"
         ></canvas>
         <canvas id="projector-guide" aria-hidden="true" hidden></canvas>
+        <span id="focus-marker" aria-hidden="true" hidden></span>
       </section>
 
       <header id="topbar">
@@ -150,6 +151,12 @@
               title="Click or drag to place the light. Center for overhead, edge for side light.">
               <span aria-hidden="true"></span>
             </button>
+          </div>
+          <div id="camera-focus">
+            <button id="pick-focus" class="quiet" type="button" aria-pressed="false" aria-controls="gpu-canvas"
+              title="Pick a surface in the Room. Enter picks the center. Escape cancels.">Pick focus</button>
+            <label for="focus-aperture">Aperture</label>
+            <input id="focus-aperture" type="range" min="0" max="100" value="0" />
           </div>
         </fieldset>
         <div id="debug-control" hidden>

@@ -16,6 +16,7 @@ import type { SceneGeometry } from './rendering/scene-mesh'
 import type { MaterialTextureCache } from './rendering/scene-materials'
 import { createSceneRenderer } from './rendering/scene-renderer'
 import type { renderRoomExport } from './rendering/room-export'
+import type { FocusSettings } from './rendering/depth-of-field'
 import { createSimulation } from './simulation'
 
 // A scene owns its lens, training state and draw resources. A failed replacement
@@ -243,12 +244,13 @@ export async function createSceneSession(
         }, request)
       },
       render(encoder: GPUCommandEncoder, output: GPUTexture, preview: GPUTexture, vp: Mat4,
-        mode: BeamView, steps: number) {
+        mode: BeamView, steps: number, focus?: FocusSettings, compositionHeight = output.height) {
         const done = steps > 0 && train(encoder, steps)
         prepareDisplay(encoder)
         beams!.setReferenceIrradiance(state.optics.incidentIrradiance)
         scene!.update(vp)
-        beams!.render(encoder, output, vp, mode, result, scene!.draw, trainingInProgress, materialsEnabled, beamAppearance)
+        beams!.render(encoder, output, vp, mode, result, scene!.draw, trainingInProgress, materialsEnabled,
+          beamAppearance, focus, compositionHeight)
         const pass = encoder.beginRenderPass({ label: 'Caustic preview', colorAttachments: [{
           view: preview.createView(), clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: 'store',
         }] })

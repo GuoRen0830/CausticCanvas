@@ -5,6 +5,7 @@ import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
 import type { SceneSurfaceMode } from './scene-renderer'
 import { createRoomLightPaths, defaultBeamAppearance } from './room-light-paths'
 import { createBeamFrame, type EnvironmentColor } from './beam-frame'
+import { createDepthOfField, type FocusSettings } from './depth-of-field'
 import apertureUV from './shaders/aperture-uv.wgsl?raw'
 import commonShader from './shaders/beam-common.wgsl?raw'
 import roomRadiance from './shaders/room-radiance.wgsl?raw'
@@ -93,13 +94,14 @@ export function createBeamRenderer(
   const pathLayout = device.createBindGroupLayout({
     entries: [3, 4].map(binding => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: {} })),
   })
+  const encodedSRGB = canvasFormat === 'rgba8unorm' || canvasFormat === 'bgra8unorm'
   function compositePipeline(entryPoint: string, layouts: GPUBindGroupLayout[]) {
     return device.createRenderPipeline({
       label: entryPoint, layout: device.createPipelineLayout({ bindGroupLayouts: layouts }),
       vertex: { module, entryPoint: 'fullscreenVS' },
       fragment: { module, entryPoint, targets: [{ format: canvasFormat }], constants: {
         materialLighting: Number(!!materials?.size),
-        encodeCanvas: Number(canvasFormat === 'rgba8unorm' || canvasFormat === 'bgra8unorm'),
+        encodeCanvas: Number(encodedSRGB),
         ...(entryPoint === 'compositeFS' ? { srgbDebugTarget: Number(canvasFormat.endsWith('-srgb')) } : {}),
       } },
     })
@@ -107,6 +109,7 @@ export function createBeamRenderer(
   const composite = compositePipeline('compositeFS', [compositeLayout])
   const roomComposite = compositePipeline('roomPathsFS', [compositeLayout, pathLayout])
   let paths: ReturnType<typeof createRoomLightPaths> | undefined
+  let depthOfField: ReturnType<typeof createDepthOfField> | undefined
   const uniformEntry = { binding: 0, resource: { buffer: uniform } }
   function texture(label: string, format: GPUTextureFormat, width: number, height: number) {
     return device.createTexture({
@@ -134,9 +137,20 @@ export function createBeamRenderer(
         { binding: 3, resource: albedoView }, { binding: 4, resource: lightView },
         { binding: 5, resource: objectView }, { binding: 6, resource: materialView }],
     })
+    let focusInput: { color: GPUTexture; view: GPUTextureView } | undefined
     return {
       width, height, albedoView, normalView, depthView, lightView, objectView, materialView, splatGroup, compositeGroup,
-      destroy() { for (const t of [albedo, normal, object, material, depth, light]) t.destroy() },
+      focusInputView() {
+        if (!focusInput) {
+          const color = texture('Room color before depth of field', canvasFormat, width, height)
+          focusInput = { color, view: color.createView() }
+        }
+        return focusInput.view
+      },
+      destroy() {
+        for (const t of [albedo, normal, object, material, depth, light]) t.destroy()
+        focusInput?.color.destroy()
+      },
     }
   }
 
@@ -191,6 +205,7 @@ export function createBeamRenderer(
       mode: BeamView, result: ForwardResult,
       drawScene: (pass: GPURenderPassEncoder, mode: SceneSurfaceMode) => void,
       training = false, materialsEnabled = true, appearance = defaultBeamAppearance,
+      focus?: FocusSettings, compositionHeight = output.height,
     ) {
       const { beams: field } = result
       const lens = field.lens
@@ -252,16 +267,27 @@ export function createBeamRenderer(
         pathGroup = paths.prepare(encoder, output, targets.depthView, localVP, inverseLocalVP,
           result, offsets, incidentIrradiance, relativeIOR, training, appearance, colorFilter, filterRevision)
       }
+      const outputView = output.createView()
+      const applyFocus = mode === 'lit' && focus && focus.strength > 0 && focus.focusDistance > 0
+      const roomColor = applyFocus ? targets.focusInputView() : outputView
       const show = encoder.beginRenderPass({
-        label: 'Display beam lighting', colorAttachments: [clear(output.createView())],
+        label: 'Display beam lighting', colorAttachments: [clear(roomColor)],
       })
       show.setPipeline(pathGroup ? roomComposite : composite)
       show.setBindGroup(0, targets.compositeGroup)
       if (pathGroup) show.setBindGroup(1, pathGroup)
       show.draw(3)
       show.end()
+      if (applyFocus) {
+        depthOfField ??= createDepthOfField(device, canvasFormat)
+        depthOfField.render(encoder, roomColor, targets.depthView, outputView, {
+          viewProjection, focusDistance: focus.focusDistance, strength: focus.strength, imageHeight: compositionHeight,
+          encodedSRGB,
+        })
+      }
     },
     destroy() {
+      depthOfField?.destroy()
       paths?.destroy()
       screen?.destroy()
       frame.destroy()

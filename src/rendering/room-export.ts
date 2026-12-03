@@ -1,6 +1,7 @@
 import { mat4, type Mat4 } from 'wgpu-matrix'
 import type { ForwardResult } from '../contracts'
 import { createBeamFrame, type EnvironmentColor } from './beam-frame'
+import { createDepthOfField, depthOfFieldPadding, type FocusSettings } from './depth-of-field'
 import { createExportTransport } from './export-transport'
 import { createRoomLightPaths, defaultBeamAppearance, type BeamAppearance } from './room-light-paths'
 import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
@@ -33,6 +34,7 @@ interface ExportRequest {
   viewProjection: Mat4
   signal: AbortSignal
   projectionMode?: ProjectionMode
+  depthOfField?: FocusSettings
   onProgress?: (fraction: number, stage?: string) => void
   tileSize?: number
 }
@@ -55,12 +57,21 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
     throw new Error('Export requires ray-tracing geometry for the current Room.')
   }
   // GPU allocations depend on just one tile, including for portrait and 4K images.
-  const maxEdge = Math.min(768, edge, Math.floor(device.limits.maxTextureDimension2D / 2))
+  const focus = request.depthOfField
+  const useFocus = focus && Number.isFinite(focus.focusDistance) && focus.focusDistance > 0 && focus.strength > 0
+  const padding = useFocus ? depthOfFieldPadding(height, focus.strength) : 0
+  const maxTextureEdge = Math.min(768, Math.floor(device.limits.maxTextureDimension2D / 2))
   // Distribute remainder pixels across tiles. Only the last row/column can
   // contain padding, even when the image is just one pixel wider than a tile.
-  const tw = Math.ceil(width / Math.ceil(width / maxEdge))
-  const th = Math.ceil(height / Math.ceil(height / maxEdge))
-  const highWidth = 2 * tw, highHeight = 2 * th
+  const tileSpan = (length: number) => {
+    const available = length <= maxTextureEdge ? maxTextureEdge : Math.max(1, maxTextureEdge - 2 * padding)
+    return Math.ceil(length / Math.ceil(length / Math.min(edge, available)))
+  }
+  const tw = tileSpan(width), th = tileSpan(height)
+  // The extra resolved pixels provide the full blur kernel across tile boundaries.
+  const renderWidth = Math.min(width, tw + 2 * padding)
+  const renderHeight = Math.min(height, th + 2 * padding)
+  const highWidth = 2 * renderWidth, highHeight = 2 * renderHeight
   const pitch = Math.ceil(tw * 4 / 256) * 256
   const image = new ImageData(width, height)
   const cameraVP = mat4.copy(request.viewProjection)
@@ -111,9 +122,15 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
       depth: target('Export camera depth', 'depth24plus').createView(),
       direct: target('Export direct radiance', transport.format).createView(),
     }
-    const resolved = own(device.createTexture({ label: 'Resolved sRGB export tile', size: [tw, th],
-      format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }))
+    const resolved = own(device.createTexture({ label: 'Resolved sRGB export tile', size: [renderWidth, renderHeight],
+      format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC |
+        (useFocus ? GPUTextureUsage.TEXTURE_BINDING : 0) }))
     const resolvedView = resolved.createView()
+    const focusPass = useFocus ? own(createDepthOfField(device, 'rgba8unorm')) : undefined
+    const focused = useFocus ? own(device.createTexture({ label: 'Focused sRGB export tile',
+      size: [renderWidth, renderHeight], format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })) : undefined
+    const focusedView = focused?.createView()
     const module = device.createShaderModule({ label: 'Resolve export samples',
       code: [frameShader, roomRadiance, exportResolve].join('\n') })
     const visibility = GPUShaderStage.FRAGMENT
@@ -145,8 +162,8 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
     ] })
     await checkGpu(true)
     const clip = mat4.identity(), tileVP = mat4.identity()
-    clip[0] = width / tw
-    clip[5] = height / th
+    clip[0] = width / renderWidth
+    clip[5] = height / renderHeight
     const tileCount = Math.ceil(width / tw) * Math.ceil(height / th)
     let completed = 0
     for (let y = 0; y < height; y += th) {
@@ -156,11 +173,15 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
         onProgress?.(0.2 + 0.8 * completed / tileCount, stage)
         // Remap this rectangle of the complete image to clip space. A padded
         // edge tile has the same projection scale and texel footprint as its neighbours.
-        clip[12] = (width - tw - 2 * x) / tw
-        clip[13] = (2 * y + th - height) / th
+        // Anchor the outermost gutters at the image boundary so the focus
+        // pass clamps to the actual image, even on a short final row or column.
+        const renderX = padding ? Math.max(0, Math.min(x - padding, width - renderWidth)) : x
+        const renderY = padding ? Math.max(0, Math.min(y - padding, height - renderHeight)) : y
+        clip[12] = (width - renderWidth - 2 * renderX) / renderWidth
+        clip[13] = (2 * renderY + renderHeight - height) / renderHeight
         mat4.multiply(clip, cameraVP, tileVP)
         frame.update(tileVP, lens, highWidth, highHeight, 0, room)
-        device.queue.writeBuffer(tile, 0, Float32Array.of(x, y, width, height))
+        device.queue.writeBuffer(tile, 0, Float32Array.of(renderX, renderY, width, height))
         const geometry = device.createCommandEncoder({ label: 'Export tile geometry' })
         const gbuffer = geometry.beginRenderPass({
           colorAttachments: [targets.albedo, targets.normal, targets.object, targets.material].map(cleared),
@@ -182,8 +203,14 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
         pass.setBindGroup(1, pathGroup)
         pass.draw(3)
         pass.end()
+        if (focusPass && focusedView && focus) {
+          focusPass.render(resolve, resolvedView, targets.depth, focusedView, {
+            ...focus, viewProjection: cameraVP, imageHeight: height, encodedSRGB: true,
+          })
+        }
         const validWidth = Math.min(tw, width - x), validHeight = Math.min(th, height - y)
-        resolve.copyTextureToBuffer({ texture: resolved }, { buffer: readback, bytesPerRow: pitch }, [validWidth, validHeight])
+        resolve.copyTextureToBuffer({ texture: focused ?? resolved, origin: [x - renderX, y - renderY] },
+          { buffer: readback, bytesPerRow: pitch }, [validWidth, validHeight])
         device.queue.submit([resolve.finish()])
         await readback.mapAsync(GPUMapMode.READ)
         try {

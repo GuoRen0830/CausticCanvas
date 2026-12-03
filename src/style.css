@@ -59,6 +59,19 @@ body {
   cursor: grabbing;
 }
 
+#gpu-canvas.is-picking-focus { cursor: crosshair; }
+
+#focus-marker {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid white;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .55);
+  pointer-events: none;
+}
+
 #projector-guide {
   position: absolute;
   inset: 0;
@@ -437,6 +450,7 @@ h3 {
 
 .brush input,
 #beam-settings input,
+#focus-aperture,
 #fill-strength {
   width: 100%;
   margin: 0;
@@ -555,6 +569,22 @@ h3 {
   column-gap: 12px;
   padding: 0 8px 0 10px;
 }
+
+#camera-focus {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+#pick-focus { padding: 3px 8px; }
+#pick-focus[aria-pressed="true"] { background: var(--ink); color: white; }
 
 #beam-settings {
   grid-column: 1 / 3;

@@ -7,6 +7,8 @@ import { createProjectorArtwork } from './ui/projector-artwork'
 import { createProjectorDirection, drawProjectorGuide, type DirectionPoint } from './ui/projector-direction'
 import { createProjectorRig, paintedPivot, type ProjectorPose } from './geometry/projector-rig'
 import { createImageExport } from './ui/image-export'
+import { createCameraFocus, type CameraFocusState } from './ui/camera-focus'
+import { pickFocusPoint } from './rendering/focus-pick'
 import { bundledScenes, defaultScene, readBundledScene, type BundledScene } from './geometry/bundled-scenes'
 import { readObjAsset } from './geometry/obj-materials'
 import type { CoveSourceState } from './geometry/cove-source-textures'
@@ -46,6 +48,7 @@ interface SessionRecovery {
   roomPose?: CameraPose
   debugPose?: CameraPose
   brushMode?: BrushMode
+  cameraFocus?: CameraFocusState
   placement?: LampPlacement
   artwork?: ReturnType<typeof createProjectorArtwork>
 }
@@ -230,7 +233,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     const snapshot: SessionRecovery = activeFiles && pad ? {
       ...activeFiles, view: currentView,
       roomPose: camera?.savedPose(roomFraming), debugPose: camera?.savedPose(sceneFraming),
-      brushMode, placement: projector?.placement, artwork: projector?.model.artwork,
+      brushMode, cameraFocus: cameraFocus.snapshot(), placement: projector?.placement, artwork: projector?.model.artwork,
     } : recovery ?? { source: initialScene, files: [], view: initialView }
     lifetime.abort()
     causticStatus.textContent = 'Computation stopped.'
@@ -261,8 +264,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       panelRect.right, panelRect.top, topbar.getBoundingClientRect().bottom)
   }
 
-  function canvasProjection() {
-    const rect = composition()
+  function canvasProjection(rect = composition()) {
     const cssWidth = Math.max(1, canvas.clientWidth), cssHeight = Math.max(1, canvas.clientHeight)
     const vp = camera!.update(rect.width / rect.height)
     viewportTransform[0] = rect.width / cssWidth
@@ -271,6 +273,22 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     viewportTransform[13] = 1 - (2 * rect.top + rect.height) / cssHeight
     return mat4.multiply(viewportTransform, vp, vp)
   }
+
+  const cameraFocus = createCameraFocus(canvas, {
+    signal: events.signal,
+    requestFrame: () => frameLoop?.requestFrame(),
+    pick(pointer) {
+      if (!projector || currentView !== 'lit' || switching || exportJob) return
+      const bounds = canvas.getBoundingClientRect()
+      const rect = composition()
+      const x = pointer ? pointer.clientX - bounds.left : rect.left + rect.width / 2
+      const y = pointer ? pointer.clientY - bounds.top : rect.top + rect.height / 2
+      if (x < rect.left || x >= rect.left + rect.width || y < rect.top || y >= rect.top + rect.height) return
+      const u = x / bounds.width, v = y / bounds.height
+      const point = pickFocusPoint(projector.designView.bvh, projector.pose.opticalToWorld, canvasProjection(rect), u, v)
+      if (point) return { point, u, v }
+    },
+  })
 
   // Right and forward on the disc map to world X/Z. This orthogonal matrix is its own inverse.
   function cameraRelative([x, y]: DirectionPoint): DirectionPoint {
@@ -329,6 +347,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       if (!active || !frameLoop || switching || exportJob) throw new Error('The scene is busy. Try again in a moment.')
       const owner = active, loop = frameLoop
       const viewProjection = mat4.copy(camera!.update(request.width / request.height, roomFraming))
+      const depthOfField = cameraFocus.settings(viewProjection, roomFraming.target)
       const signal = AbortSignal.any([request.signal, events.signal])
       const started = performance.now(), trainingSince = runTimer === undefined ? undefined : runStarted
       exportStarted = started
@@ -337,7 +356,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
         if (materialUpload) await materialUpload.catch(() => {})
         await device.queue.onSubmittedWorkDone()
         signal.throwIfAborted()
-        return owner.exportImage({ ...request, signal, viewProjection })
+        return owner.exportImage({ ...request, signal, viewProjection, depthOfField })
       })()
       exportJob = job
       try { return await job }
@@ -380,6 +399,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
 
   function changeView(mode: BeamView = currentView) {
     directionControl.cancel()
+    cameraFocus.cancel()
     currentView = mode
     const debug = mode !== 'lit'
     debugControl.hidden = !debug
@@ -499,8 +519,11 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       canvas.height = height
     }
     const encoder = device.createCommandEncoder()
+    const rect = composition()
+    const vp = canvasProjection(rect)
+    const focus = mode === 'lit' && active === scene ? cameraFocus.settings(vp, roomFraming.target) : undefined
     const done = scene.render(encoder, roomOutput ?? context.getCurrentTexture(), previewOutput ?? previewContext!.getCurrentTexture(),
-      canvasProjection(), mode, steps)
+      vp, mode, steps, focus, rect.height * height / cssHeight)
     return { done, commands: encoder.finish() }
   }
 
@@ -545,6 +568,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   async function loadScene(source: BundledScene | File, files: File[] = [], view: BeamView = 'lit',
     saved?: SessionRecovery, newPlacement?: LampPlacement) {
     if (switching || events.signal.aborted) return
+    cameraFocus.cancel()
     directionControl.cancel()
     pad?.finishStroke()
     const resumeMapRestore = !newPlacement || !!restoreRequest
@@ -651,6 +675,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       originalMaps = model.maps
       candidate = undefined
       if (!newPlacement) {
+        cameraFocus.restore(saved?.cameraFocus)
         sceneFraming = model.framing
         const aperture = sceneLamp(model.fitted).lens
         const roomHeight = model.fitted.z + incidentColumnHeight(model.fitted.z, Math.max(aperture.sizeX, aperture.sizeY))
