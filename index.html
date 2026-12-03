@@ -59,6 +59,8 @@
       <aside id="design-panel">
         <div class="panel-head">
           <h2>Draw the light</h2>
+          <button id="undo-target" class="quiet" type="button" disabled>Undo</button>
+          <button id="clear-target" class="quiet" type="button">Clear</button>
         </div>
 
         <canvas id="target-canvas" aria-label="Light pattern drawing pad"></canvas>
@@ -73,13 +75,15 @@
             title="Change the color of existing strokes while preserving their shape">Recolor</button>
         </div>
 
-        <div class="tools">
-          <label class="brush" title="Brush size">
-            <span>Brush</span>
-            <input id="brush-size" type="range" min="0.02" max="0.12" step="0.005" value="0.05" />
+        <div class="brush-settings">
+          <label class="brush">
+            <span>Size</span>
+            <input id="brush-size" aria-label="Brush size" type="range" min="0.02" max="0.12" step="0.005" value="0.05" />
           </label>
-          <button id="undo-target" class="quiet" type="button" disabled>Undo</button>
-          <button id="clear-target" class="quiet" type="button">Clear</button>
+          <label class="brush">
+            <span>Hardness</span>
+            <input id="brush-hardness" aria-label="Brush hardness" type="range" min="0" max="100" value="100" />
+          </label>
         </div>
 
         <div id="progress" aria-hidden="true"><span></span></div>

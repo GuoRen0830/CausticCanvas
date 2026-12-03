@@ -84,33 +84,37 @@ export function createDrawingPad(
   const historyLimit = 30
   let activePointer: number | null = null
   let previous = { x: 0, y: 0 }
+  let hardness = 1
+  let softStroke: { hardness: number; mask: Uint8Array; pigment: Uint8ClampedArray } | undefined
   const events = new AbortController()
 
-  const readStroke = () => {
-    const strokes = inkContext.getImageData(0, 0, width, height)
+  const readStroke = (left = 0, top = 0, w = width, h = height) => {
+    const strokes = softStroke ? context.createImageData(w, h) : inkContext.getImageData(left, top, w, h)
     const pixels = strokes.data
     const old = previousPixels!.data
     const recolor = context.globalCompositeOperation === 'source-atop'
     // Brush inputs use opaque sRGB hex. Reading their RGB back from an 8-bit
     // premultiplied edge can otherwise turn a low-coverage amber pixel yellow.
     const ink = inkContext.fillStyle
-    const rgb = typeof ink === 'string' && /^#[\da-f]{6}$/i.test(ink)
-      ? [1, 3, 5].map(offset => parseInt(ink.slice(offset, offset + 2), 16)) : undefined
+    const rgb = softStroke?.pigment ?? (typeof ink === 'string' && /^#[\da-f]{6}$/i.test(ink)
+      ? [1, 3, 5].map(offset => parseInt(ink.slice(offset, offset + 2), 16)) : undefined)
     const priorPixels = new Uint32Array(old.buffer, old.byteOffset, old.length / 4)
     const output = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4)
-    for (let p = 0; p < pixels.length; p += 4) {
-      const i = p / 4
-      if (pixels[p + 3] === 0 || view?.surfaceAreas[i] === 0) {
-        output[i] = priorPixels[i]
+    for (let j = 0; j < output.length; j++) {
+      const p = 4 * j
+      const i = (top + Math.floor(j / w)) * width + left + j % w
+      const coverage = (softStroke ? softStroke.mask[i] : pixels[p + 3]) / 255
+      if (coverage === 0 || view?.surfaceAreas[i] === 0) {
+        output[j] = priorPixels[i]
         continue
       }
-      const coverage = pixels[p + 3] / 255
-      const prior = old[p + 3] / 255
+      const prior = old[4 * i + 3] / 255
       const alpha = recolor ? prior : coverage + (1 - coverage) * prior
       const weight = recolor ? coverage : coverage / alpha
       for (let c = 0; c < 3; c++) {
         const pigment = rgb?.[c] ?? pixels[p + c]
-        pixels[p + c] = alpha ? Math.round(old[p + c] + weight * (pigment - old[p + c])) : 0
+        const priorColor = old[4 * i + c]
+        pixels[p + c] = alpha ? Math.round(priorColor + weight * (pigment - priorColor)) : 0
       }
       pixels[p + 3] = Math.round(255 * alpha)
     }
@@ -168,6 +172,36 @@ export function createDrawingPad(
     }
   }
 
+  const drawSoftSegment = (point: { x: number; y: number }, stroke: NonNullable<typeof softStroke>) => {
+    const radius = context.lineWidth / 2
+    // Size is the diameter at half coverage. Widen the transition equally
+    // inside and outside that contour, starting with one texel of antialiasing.
+    const halfFeather = 0.5 + (1 - stroke.hardness) * Math.max(0, radius - 0.5) * 0.65
+    const outer = radius + halfFeather
+    const left = Math.max(0, Math.floor(Math.min(previous.x, point.x) - outer))
+    const top = Math.max(0, Math.floor(Math.min(previous.y, point.y) - outer))
+    const right = Math.min(width, Math.ceil(Math.max(previous.x, point.x) + outer))
+    const bottom = Math.min(height, Math.ceil(Math.max(previous.y, point.y) + outer))
+    if (right <= left || bottom <= top) return
+
+    const dx = point.x - previous.x, dy = point.y - previous.y
+    const lengthSq = dx * dx + dy * dy
+    for (let y = top; y < bottom; y++) {
+      for (let x = left; x < right; x++) {
+        const px = x + 0.5 - previous.x, py = y + 0.5 - previous.y
+        const along = lengthSq ? Math.max(0, Math.min(1, (px * dx + py * dy) / lengthSq)) : 0
+        const distance = Math.hypot(px - along * dx, py - along * dy)
+        if (distance >= outer) continue
+        const t = Math.min(1, (outer - distance) / (2 * halfFeather))
+        const coverage = Math.round(stroke.pigment[3] * t * t * (3 - 2 * t))
+        const i = y * width + x
+        // Union the swept tip so closely spaced events and turns stay equally soft.
+        stroke.mask[i] = Math.max(stroke.mask[i], coverage)
+      }
+    }
+    context.putImageData(readStroke(left, top, right - left, bottom - top), left, top)
+  }
+
   const releasePointer = () => {
     const pointer = activePointer
     activePointer = null
@@ -186,6 +220,13 @@ export function createDrawingPad(
 
     // Keep receiving events when the pointer leaves the canvas.
     canvas.setPointerCapture(event.pointerId)
+    if (hardness < 1) {
+      inkContext.fillRect(0, 0, 1, 1)
+      const pigment = inkContext.getImageData(0, 0, 1, 1).data
+      softStroke = { hardness, pigment, mask: new Uint8Array(width * height) }
+      drawSoftSegment(previous, softStroke)
+      return
+    }
     for (const brush of brushContexts) {
       brush.beginPath()
       brush.arc(previous.x, previous.y, brush.lineWidth / 2, 0, Math.PI * 2)
@@ -196,18 +237,24 @@ export function createDrawingPad(
   const moveStroke = (event: PointerEvent) => {
     if (event.pointerId !== activePointer) return
     const point = pointFromEvent(event)
-    for (const brush of brushContexts) {
-      brush.beginPath()
-      brush.moveTo(previous.x, previous.y)
-      brush.lineTo(point.x, point.y)
-      brush.stroke()
+    if (softStroke) {
+      drawSoftSegment(point, softStroke)
+    } else {
+      for (const brush of brushContexts) {
+        brush.beginPath()
+        brush.moveTo(previous.x, previous.y)
+        brush.lineTo(point.x, point.y)
+        brush.stroke()
+      }
     }
     previous = point
   }
 
   const commitStroke = () => {
     releasePointer()
-    publish(readStroke())
+    const strokes = readStroke()
+    softStroke = undefined
+    publish(strokes)
   }
   const finishStroke = (event: PointerEvent) => {
     if (event.pointerId !== activePointer) return
@@ -217,6 +264,7 @@ export function createDrawingPad(
 
   const clear = () => {
     releasePointer()
+    softStroke = undefined
     publish(context.createImageData(width, height))
   }
 
@@ -263,6 +311,9 @@ export function createDrawingPad(
     // Brush diameter as a fraction of the shorter side.
     setBrush(fraction: number) {
       if (fraction > 0) inkContext.lineWidth = context.lineWidth = Math.min(width, height) * fraction
+    },
+    setHardness(fraction: number) {
+      if (Number.isFinite(fraction)) hardness = Math.max(0, Math.min(1, fraction))
     },
     destroy() {
       events.abort()

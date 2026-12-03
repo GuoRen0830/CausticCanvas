@@ -79,6 +79,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   const topbar = element('topbar', 'header')
   const panel = element('design-panel', 'aside'), undoButton = element('undo-target', 'button')
   const brushSize = element('brush-size', 'input')
+  const brushHardness = element('brush-hardness', 'input')
   const brushColor = element('brush-color', 'input'), swatches = element('brush-swatches', 'div')
   const recolor = element('recolor', 'button')
   const debugControl = element('debug-control', 'div')
@@ -322,6 +323,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   clearButton.addEventListener('click', () => pad?.clear(), events)
   undoButton.addEventListener('click', () => pad?.undo(), events)
   brushSize.addEventListener('input', () => pad?.setBrush(Number(brushSize.value)), events)
+  brushHardness.addEventListener('input', () => pad?.setHardness(brushHardness.valueAsNumber / 100), events)
   const palette = [
     ['White', '#ffffff'], ['Red', '#ff3846'], ['Amber', '#ffaf24'],
     ['Green', '#32dc85'], ['Blue', '#406dff'], ['Violet', '#b35aff'],
@@ -500,6 +502,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
         frameLoop?.requestFrame()
       }, designView, canUndo => { undoButton.disabled = !canUndo }, saved?.drawing)
       newPad.setBrush(Number(brushSize.value))
+      newPad.setHardness(brushHardness.valueAsNumber / 100)
       newPad.setColor(brushColor.value)
       if (saved?.recolor && hasTarget) {
         recolor.setAttribute('aria-pressed', 'true')

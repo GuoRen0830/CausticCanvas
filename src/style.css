@@ -394,20 +394,28 @@ h3 {
   color: var(--panel);
 }
 
-.tools {
+.panel-head {
   display: flex;
   align-items: center;
   gap: 2px;
 }
 
-.tools button {
+.panel-head h2 {
+  margin-right: auto;
+}
+
+.panel-head button {
   padding: 5px 10px;
 }
 
+.brush-settings {
+  display: grid;
+  gap: 4px;
+}
+
 .brush {
-  flex: 1;
-  min-width: 0;
-  display: flex;
+  display: grid;
+  grid-template-columns: 8ch minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   color: var(--ink-soft);
@@ -415,8 +423,8 @@ h3 {
 }
 
 .brush input {
-  flex: 1;
-  min-width: 0;
+  width: 100%;
+  margin: 0;
   accent-color: var(--ink);
 }
 
