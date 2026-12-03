@@ -44,13 +44,18 @@ fn backdropRadiance(tone: f32) -> f32 {
   return (sqrt(b * b + 0.56 * a * tone) - b) / (1.8 * a);
 }
 
+fn skyWeight(direction: vec3f) -> f32 {
+  // In the original top-lit frame, negative Z points up into the room's sky.
+  return clamp(0.5 - 0.5 * (frame.referenceRotation * direction).z, 0.0, 1.0);
+}
+
 fn environmentPbr(base: vec3f, n: vec3f, v: vec3f, roughness: f32, metallic: f32, occlusion: f32) -> vec3f {
   let f0 = mix(vec3f(0.04), base, metallic);
   let nv = clamp(dot(n,v), 0.0, 1.0);
   // Reflect the existing adjustable hemispheric fill into the material.
   // Broader lobes approach the hemisphere average, including on metal.
-  let sky = clamp(0.5 - 0.5*n.z, 0.0, 1.0);
-  let reflectedSky = clamp(0.5 - 0.5*reflect(-v,n).z, 0.0, 1.0);
+  let sky = skyWeight(n);
+  let reflectedSky = skyWeight(reflect(-v,n));
   let envF = f0 + (max(vec3f(1.0-roughness),f0)-f0) * pow(1.0-nv, 5.0);
   return frame.environmentColor * (frame.environmentLight * occlusion) * ((1.0-metallic)*(vec3f(1)-envF)*base*mix(0.35,1.0,sky)
     + envF * mix(0.35,1.0,mix(reflectedSky,0.5,roughness*roughness)));

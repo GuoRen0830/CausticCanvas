@@ -2,6 +2,36 @@ import type { SceneMaterial, SceneDraw, SceneMapSlot } from './scene-mesh'
 
 type MapFormat = 'rgba8unorm-srgb' | 'rgba8unorm'
 
+// A projector move changes vertex positions, while the model keeps its original
+// File objects. Both sessions can draw until the replacement frame is validated.
+export function createMaterialTextureCache(device: GPUDevice) {
+  type Entry = { texture: GPUTexture; users: number }
+  const maps: Record<MapFormat, Map<File, Entry>> = { 'rgba8unorm-srgb': new Map(), rgba8unorm: new Map() }
+  return {
+    device,
+    async acquire(file: File, format: MapFormat, upload: () => Promise<GPUTexture | undefined>) {
+      const cache = maps[format]
+      let entry = cache.get(file)
+      if (!entry) {
+        const texture = await upload()
+        if (!texture) return
+        // Another material replacement may have completed during image decode.
+        entry = cache.get(file)
+        if (entry) texture.destroy()
+        else { entry = { texture, users: 0 }; cache.set(file, entry) }
+      }
+      const used = entry
+      used.users++
+      return { texture: used.texture, release() {
+        if (--used.users === 0) { cache.delete(file); used.texture.destroy() }
+      } }
+    },
+  }
+}
+
+export type MaterialTextureCache = ReturnType<typeof createMaterialTextureCache>
+type TextureLease = NonNullable<Awaited<ReturnType<MaterialTextureCache['acquire']>>>
+
 // Color maps filter in linear light via sRGB views. Material data maps filter raw channels.
 function createMipGenerator(device: GPUDevice, format: MapFormat) {
   const module = device.createShaderModule({ code: `
@@ -70,7 +100,8 @@ const isColor = (key: typeof slots[number][0]) => key === 'map' || key === 'emis
 const coordinates = (draw: SceneDraw) => draw.uvMask ?? (draw.hasUV ? 1 : 0)
 
 export async function createMaterialBindings(device: GPUDevice, layout: GPUBindGroupLayout, draws: SceneDraw[],
-  materials: ReadonlyMap<string, SceneMaterial>, warn: (message: string) => void, signal?: AbortSignal) {
+  materials: ReadonlyMap<string, SceneMaterial>, warn: (message: string) => void, textures: MaterialTextureCache,
+  signal?: AbortSignal) {
   signal?.throwIfAborted()
   // Close each scope before yielding: a concurrent load/frame shares the device's
   // scope stack but must never consume an error from these replacement resources.
@@ -92,12 +123,15 @@ export async function createMaterialBindings(device: GPUDevice, layout: GPUBindG
   const white = allocate('Material fallback texture', () => device.createTexture({
     label: 'Plain Base Color', size: [1, 1], format: 'rgba8unorm-srgb', usage,
   }))
-  const colorMaps = new Map<File, GPUTexture>(), dataMaps = new Map<File, GPUTexture>()
+  const colorMaps = new Map<File, TextureLease>(), dataMaps = new Map<File, TextureLease>()
   const mips = new Map<MapFormat, ReturnType<typeof createMipGenerator>>()
   const uniforms: GPUBuffer[] = []
   function destroy() {
     white.destroy()
-    for (const cache of [colorMaps, dataMaps]) for (const texture of cache.values()) texture.destroy()
+    for (const cache of [colorMaps, dataMaps]) {
+      for (const lease of cache.values()) lease.release()
+      cache.clear()
+    }
     for (const buffer of uniforms) buffer.destroy()
   }
   try {
@@ -105,12 +139,13 @@ export async function createMaterialBindings(device: GPUDevice, layout: GPUBindG
       device.queue.writeTexture({ texture: white }, new Uint8Array([255, 255, 255, 255]), {}, [1, 1])
       return white.createView()
     })
-    async function upload(file: File, format: MapFormat, cache: Map<File, GPUTexture>) {
+    async function upload(file: File, format: MapFormat) {
       signal?.throwIfAborted()
       let bitmap: ImageBitmap
       try { bitmap = await createImageBitmap(file, { premultiplyAlpha: 'none',
         colorSpaceConversion: format === 'rgba8unorm' ? 'none' : 'default' }) }
       catch { warn('Cannot decode ' + file.name + '. Using material factors.'); return }
+      let texture: GPUTexture | undefined
       try {
         signal?.throwIfAborted()
         const { width, height } = bitmap
@@ -120,8 +155,7 @@ export async function createMaterialBindings(device: GPUDevice, layout: GPUBindG
         }
         const mipLevelCount = 1 + Math.floor(Math.log2(Math.max(width, height)))
         allocate(file.name, () => {
-          const texture = device.createTexture({ label: file.name, size: [width, height], format, usage, mipLevelCount })
-          cache.set(file, texture)
+          texture = device.createTexture({ label: file.name, size: [width, height], format, usage, mipLevelCount })
           device.queue.copyExternalImageToTexture({ source: bitmap }, { texture, colorSpace: 'srgb' }, [width, height])
           if (mipLevelCount > 1) {
             let generateMips = mips.get(format)
@@ -129,11 +163,16 @@ export async function createMaterialBindings(device: GPUDevice, layout: GPUBindG
             generateMips(texture)
           }
         })
+        if (signal) {
+          const failure = await checks.at(-1)
+          if (failure) throw new Error(failure)
+          signal.throwIfAborted()
+        }
+        return texture
+      } catch (error) {
+        texture?.destroy()
+        throw error
       } finally { bitmap.close() }
-      if (signal) {
-        const failure = await checks.at(-1)
-        if (failure) throw new Error(failure)
-      }
     }
     const colors = new Set<File>(), data = new Set<File>()
     for (const draw of draws) {
@@ -146,8 +185,16 @@ export async function createMaterialBindings(device: GPUDevice, layout: GPUBindG
         }
       }
     }
-    for (const file of colors) await upload(file, 'rgba8unorm-srgb', colorMaps)
-    for (const file of data) await upload(file, 'rgba8unorm', dataMaps)
+    for (const [files, format, used] of [
+      [colors, 'rgba8unorm-srgb', colorMaps], [data, 'rgba8unorm', dataMaps],
+    ] as const) {
+      for (const file of files) {
+        signal?.throwIfAborted()
+        const lease = await textures.acquire(file, format, () => upload(file, format))
+        if (lease) used.set(file, lease)
+      }
+    }
+    signal?.throwIfAborted()
     const samplers = new Map<string, GPUSampler>()
     function sampler(clamp: boolean, source?: GPUSamplerDescriptor) {
       const address = clamp ? 'clamp-to-edge' : 'repeat'
@@ -178,7 +225,7 @@ export async function createMaterialBindings(device: GPUDevice, layout: GPUBindG
         for (const [i, [map, transform, clamp]] of slots.entries()) {
           const file = material?.[map]
           const sampling = material?.sampling?.[map], set = sampling?.uvSet ?? 0
-          const texture = file && (mask & (1 << set)) ? (isColor(map) ? colorMaps : dataMaps).get(file) : undefined
+          const texture = file && (mask & (1 << set)) ? (isColor(map) ? colorMaps : dataMaps).get(file)?.texture : undefined
           if (texture) enabled |= 1 << i
           entries.push({ binding: 1 + 2*i, resource: texture?.createView() ?? whiteView },
             { binding: 2 + 2*i, resource: sampler(material?.[clamp] === true, sampling?.sampler) })

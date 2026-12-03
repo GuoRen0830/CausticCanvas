@@ -1,3 +1,4 @@
+import type { Mat4 } from 'wgpu-matrix'
 import type { ReceiverPlane } from '../contracts'
 
 // Vertex layout: position(3), normal(3), albedo(3), floor flag, object ID.
@@ -79,6 +80,8 @@ export const sceneVertexStride = 11
 export interface SceneGeometry {
   mesh: SceneMesh
   materials?: Map<string, SceneMaterial>
+  // Transforms the projector's local frame back into the original top-lit scene frame.
+  referenceFromOptical?: Mat4
 }
 
 function buildFloorMesh({ sizeX, sizeY, z }: ReceiverPlane): SceneMesh {

@@ -1,8 +1,10 @@
 import type { DesignView } from '../optics/design-view'
 import type { TargetImage } from '../contracts'
 import { sRGBToLinear } from '../color'
+import type { Mat4 } from 'wgpu-matrix'
+import type { ProjectorArtwork } from './projector-artwork'
 
-interface DrawingLayer {
+export interface DrawingLayer {
   strokes: ImageData
   gains?: Float32Array
 }
@@ -19,6 +21,11 @@ export function createDrawingPad(
   view?: DesignView,
   onHistory?: (canUndo: boolean) => void,
   saved?: DrawingSnapshot,
+  surfaceArtwork?: {
+    artwork: ProjectorArtwork
+    opticalToWorld: Mat4
+    clearOnOpen?: boolean
+  },
 ) {
   const { width, height } = size
   if (
@@ -63,6 +70,7 @@ export function createDrawingPad(
     canvas.style.backgroundImage = `url(${guide.toDataURL()})`
     canvas.style.backgroundSize = '100% 100%'
   }
+  const surface = view && surfaceArtwork?.artwork.open(view, surfaceArtwork.opticalToWorld, saved)
   context.strokeStyle = context.fillStyle = '#ffffff'
   // Keep brush size proportional when the image resolution changes.
   context.lineWidth = Math.min(width, height) * 0.05
@@ -160,7 +168,7 @@ export function createDrawingPad(
     return strokes
   }
 
-  const publish = ({ strokes, gains }: DrawingLayer, remember = true) => {
+  const publish = ({ strokes, gains }: DrawingLayer, remember = true, globalPaintChanged = false) => {
     const pixels = strokes.data
     const old = previousPixels?.data
     let shapeChanged = false, colorChanged = false, usesColor = false, usesGain = false
@@ -182,14 +190,21 @@ export function createDrawingPad(
 
     if (!usesGain) gains = undefined
     show(strokes, gains)
-    if (previousPixels && !shapeChanged && !colorChanged) return
+    if (previousPixels && !shapeChanged && !colorChanged && !globalPaintChanged) {
+      if (surface) onHistory?.(surface.canUndo())
+      return
+    }
     if (remember && previousPixels) {
-      history.push({ strokes: previousPixels, gains: previousGains })
-      if (history.length > historyLimit) history.shift()
+      const previous = { strokes: previousPixels, gains: previousGains }
+      if (surface) surface.commit(previous, { strokes, gains })
+      else {
+        history.push(previous)
+        if (history.length > historyLimit) history.shift()
+      }
     }
     previousPixels = strokes
     previousGains = gains
-    onHistory?.(history.length > 0)
+    onHistory?.(surface?.canUndo() ?? history.length > 0)
     if (shapeChanged) {
       version++
       values = Float32Array.from({ length: width * height }, (_, i) => pixels[4 * i + 3] / 255)
@@ -321,11 +336,20 @@ export function createDrawingPad(
     releasePointer()
     softStroke = undefined
     strokeGains = undefined
-    publish({ strokes: context.createImageData(width, height) })
+    const hadPaint = surface?.hasPaint()
+    surface?.clear()
+    publish({ strokes: context.createImageData(width, height) }, !surface, hadPaint)
   }
 
   const undo = () => {
     if (activePointer !== null) return
+    if (surface) {
+      if (!surface.canUndo()) return
+      const hadPaint = surface.hasPaint()
+      surface.undo()
+      publish(surface.image(), false, hadPaint !== surface.hasPaint())
+      return
+    }
     const snapshot = history.pop()
     if (!snapshot) return
     publish(snapshot, false)
@@ -337,7 +361,9 @@ export function createDrawingPad(
   canvas.addEventListener('pointerup', finishStroke, options)
   canvas.addEventListener('pointercancel', finishStroke, options)
   canvas.addEventListener('lostpointercapture', finishStroke, options)
-  if (saved) {
+  if (surface && surfaceArtwork?.clearOnOpen) clear()
+  else if (surface) publish(surface.image(), false)
+  else if (saved) {
     history.push(...saved.history.map((strokes, i) => ({ strokes, gains: saved.historyGains?.[i] })))
     publish(saved, false)
   } else clear()
@@ -350,16 +376,17 @@ export function createDrawingPad(
 
   return {
     clear,
+    finishStroke() { if (activePointer !== null) commitStroke() },
     snapshot(): DrawingSnapshot {
       // A device can be lost with the pen still down. Include the unfinished
       // stroke and let Undo return to the last committed target.
       const committed = { strokes: previousPixels!, gains: previousGains }
-      let layers = history, latest: DrawingLayer = committed
+      let layers = surface?.historyImages() ?? history, latest: DrawingLayer = committed
       if (activePointer !== null) {
         const next = strokeLayer()
         if (next.gains !== previousGains || next.strokes.data.some((v, i) => v !== committed.strokes.data[i])) {
           latest = { ...next, gains: next.gains?.slice() }
-          layers = [...history, committed].slice(-historyLimit)
+          layers = [...layers, committed].slice(-historyLimit)
         }
       }
       return { ...latest, history: layers.map(layer => layer.strokes),

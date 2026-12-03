@@ -152,6 +152,23 @@ export async function checkPresentation(device: GPUDevice, report: (line: string
         throw new Error('Ambient occlusion attenuated painted light.')
       }
       pbr.setExposure(0)
+      // Turn the optical coordinate frame relative to room-up while keeping
+      // this fixture's camera and plate fixed in their local coordinates.
+      const side = createBeamRenderer(device, 'rgba8unorm', mat4.identity(), 0,
+        { ...geometry, materials: polished, referenceFromOptical: mat4.rotationY(Math.PI / 2) })
+      try {
+        side.setLightPathsVisible(false)
+        const normals = await render('geometric-normals', 1, vp, plated, side)
+        const pixel = 4 * (32 * 64 + 32)
+        if ([0,128,128].some((v, c) => Math.abs(v - normals[pixel+c]) > 2)) {
+          throw Error('The side-lit plate displayed an optical-space normal in the world normal view.')
+        }
+        for (const materialsEnabled of [true, false]) {
+          const sky = center(await render('lit', 0.3, vp, plated, pbr, materialsEnabled))
+          const horizon = center(await render('lit', 0.3, vp, plated, side, materialsEnabled))
+          if (sky < horizon + 4) throw Error('Tilting the projector rotated the Room environment fill with it.')
+        }
+      } finally { side.destroy() }
       const occluded = center(await render('lit', 0.5, vp, matte, pbr))
       await matte.replaceMaterials(rough, signal)
       if (center(await render('lit', 0.5, vp, matte, pbr)) <= occluded + 4) {

@@ -29,7 +29,7 @@ const clear = (view: GPUTextureView): GPURenderPassColorAttachment => ({
 
 export function createBeamRenderer(
   device: GPUDevice, canvasFormat: GPUTextureFormat,
-  opticalToWorld: Mat4, initialExposure: number, { mesh, materials }: SceneGeometry,
+  opticalToWorld: Mat4, initialExposure: number, { mesh, materials, referenceFromOptical }: SceneGeometry,
   relativeIOR = config.optics.lensIOR / config.optics.outsideIOR,
 ) {
   let exposure = initialExposure
@@ -38,7 +38,7 @@ export function createBeamRenderer(
   let lightPathsVisible = true
   let colorFilter: GPUTextureView | undefined
   let filterRevision = 0
-  const frame = createBeamFrame(device, opticalToWorld, 'Beam frame')
+  const frame = createBeamFrame(device, opticalToWorld, 'Beam frame', referenceFromOptical)
   const { uniform, localVP, inverseLocalVP } = frame
   const module = device.createShaderModule({
     label: 'Scene beam rendering', code: [viewConstants, apertureUV, commonShader, roomRadiance, coverageShader, beamShader,
@@ -248,7 +248,7 @@ export function createBeamRenderer(
 
       let pathGroup: GPUBindGroup | undefined
       if (mode === 'lit' && lightPathsVisible) {
-        paths ??= createRoomLightPaths(device, pathLayout)
+        paths ??= createRoomLightPaths(device, pathLayout, frame.referenceRotation)
         pathGroup = paths.prepare(encoder, output, targets.depthView, localVP, inverseLocalVP,
           result, offsets, incidentIrradiance, relativeIOR, training, appearance, colorFilter, filterRevision)
       }

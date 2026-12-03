@@ -98,7 +98,7 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
       { projectionMode: request.projectionMode ?? 'continuous', relativeIOR: room.relativeIOR }))
     signal.throwIfAborted()
     const materialLighting = !!room.geometry.materials?.size
-    const frame = own(createBeamFrame(device, room.opticalToWorld, 'Export beam frame'))
+    const frame = own(createBeamFrame(device, room.opticalToWorld, 'Export beam frame', room.geometry.referenceFromOptical))
     const tile = buffer('Export image coordinates', 16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
     const readback = buffer('Export tile readback', pitch * th, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ)
     const color = target('Export albedo and occupancy', sceneAlbedoFormat(room.geometry.materials))
@@ -138,7 +138,7 @@ export async function renderRoomExport(device: GPUDevice, room: ExportRoom, requ
       { binding: 2, resource: targets.normal }, { binding: 3, resource: targets.albedo },
       { binding: 4, resource: targets.direct }, { binding: 6, resource: targets.material },
     ] })
-    const paths = room.lightPathsVisible ? own(createRoomLightPaths(device, pathLayout, true)) : undefined
+    const paths = room.lightPathsVisible ? own(createRoomLightPaths(device, pathLayout, frame.referenceRotation, true)) : undefined
     // WebGPU requires bindings even when the no-paths specialization skips both reads.
     const noPaths = paths ? undefined : device.createBindGroup({ layout: pathLayout, entries: [
       { binding: 3, resource: targets.normal }, { binding: 4, resource: targets.normal },

@@ -54,7 +54,7 @@ fn displayData(value: vec3f) -> vec4f {
 }
 
 fn displayWorldNormal(localNormal: vec3f) -> vec4f {
-  let n = normalize(localNormal);
+  let n = frame.referenceRotation * normalize(localNormal);
   return displayData(vec3f(n.x, -n.z, n.y) * 0.5 + 0.5);
 }
 
@@ -117,7 +117,7 @@ fn surfaceRadiance(pixel: vec2i, surface: vec4f) -> vec3f {
   if (material.b > 0.5) {
     return emission + pbrRadiance(pixel, base, normalize(n), material.r, material.g, material.a);
   }
-  let fill = frame.environmentLight * mix(0.35, 1.0, clamp(0.5 - 0.5 * n.z, 0.0, 1.0));
+  let fill = frame.environmentLight * mix(0.35, 1.0, skyWeight(n));
   let visible = textureLoad(sceneObject, pixel, 0);
   let irradiance = smoothedIrradiance(pixel, normalize(unpack4x8snorm(visible.g).xyz), visible.r);
   return base * (frame.environmentColor * fill + lampColor * (frame.exposure * irradiance / 3.14159265));

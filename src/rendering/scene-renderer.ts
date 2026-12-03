@@ -2,7 +2,7 @@ import { mat4 } from 'wgpu-matrix'
 import type { Mat4 } from 'wgpu-matrix'
 import sceneShaderSource from './shaders/scene.wgsl?raw'
 import { sceneAlbedoFormat, sceneVertexStride, type SceneMaterial, type SceneMapSlot, type SceneMesh } from './scene-mesh'
-import { createMaterialBindings } from './scene-materials'
+import { createMaterialBindings, createMaterialTextureCache, type MaterialTextureCache } from './scene-materials'
 
 export type SceneSurfaceMode = 'material' | 'base-color' | 'map-inspection'
 
@@ -12,7 +12,9 @@ export async function createSceneRenderer(
   model: Mat4,
   materials: ReadonlyMap<string, SceneMaterial> = new Map(),
   warn: (message: string) => void = console.warn,
+  sharedTextures?: MaterialTextureCache,
 ) {
+  const materialTextures = sharedTextures?.device === device ? sharedTextures : createMaterialTextureCache(device)
   const mvp = mat4.identity()
   const offscreenMvp = mat4.identity()
   const draws = mesh.draws ?? [{ firstIndex: 0, indexCount: mesh.indices.length }]
@@ -65,7 +67,6 @@ export async function createSceneRenderer(
     },
   })
   const materialLayout = pipeline.getBindGroupLayout(1)
-  let materialBindings = await createMaterialBindings(device, materialLayout, draws, materials, warn)
   let materialRequest = 0, disposed = false
   const upload = (label: string, data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>, usage: GPUBufferUsageFlags) => {
     const buffer = device.createBuffer({ label, size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST })
@@ -93,8 +94,15 @@ export async function createSceneRenderer(
     'base-color': frameBinding('base-color'),
     'map-inspection': frameBinding('map-inspection'),
   }
+  function destroyBuffers() {
+    for (const buffer of [vertexBuffer, uvBuffer, secondaryUV, tangentBuffer, indexBuffer]) buffer.destroy()
+    for (const frame of Object.values(frameBindings)) frame.buffer.destroy()
+  }
+  let materialBindings = await createMaterialBindings(device, materialLayout, draws, materials, warn, materialTextures)
+    .catch(error => { destroyBuffers(); throw error })
 
   return {
+    materialTextures,
     mapCoverage: (channels: readonly SceneMapSlot[]) => materialBindings.mapCoverage(channels),
     async replaceMaterials(next: ReadonlyMap<string, SceneMaterial>, signal: AbortSignal) {
       signal.throwIfAborted()
@@ -104,7 +112,7 @@ export async function createSceneRenderer(
       }
       const generation = ++materialRequest
       const replacement = await createMaterialBindings(device, materialLayout, draws, next,
-        message => { throw new Error(message) }, signal)
+        message => { throw new Error(message) }, materialTextures, signal)
       if (generation !== materialRequest || disposed || signal.aborted) {
         replacement.destroy()
         signal.throwIfAborted()
@@ -136,15 +144,11 @@ export async function createSceneRenderer(
     },
 
     destroy() {
+      if (disposed) return
       disposed = true
       ++materialRequest
-      vertexBuffer.destroy()
-      uvBuffer.destroy()
-      secondaryUV.destroy()
-      tangentBuffer.destroy()
+      destroyBuffers()
       materialBindings.destroy()
-      indexBuffer.destroy()
-      for (const frame of Object.values(frameBindings)) frame.buffer.destroy()
     },
   }
 }

@@ -1,8 +1,11 @@
 import './style.css'
 import { mat4 } from 'wgpu-matrix'
-import { config, incidentColumnHeight } from './config'
+import { config, incidentColumnHeight, sceneLamp } from './config'
 import { initializeGPU } from './gpu/context'
 import { createDrawingPad, type DrawingSnapshot } from './ui/drawing-pad'
+import { createProjectorArtwork } from './ui/projector-artwork'
+import { createProjectorDirection, drawProjectorGuide, type DirectionPoint } from './ui/projector-direction'
+import { createProjectorRig, paintedPivot, type ProjectorPose } from './geometry/projector-rig'
 import { createImageExport } from './ui/image-export'
 import { bundledScenes, defaultScene, readBundledScene, type BundledScene } from './geometry/bundled-scenes'
 import { readObjAsset } from './geometry/obj-materials'
@@ -32,6 +35,8 @@ const pageLifetime = new AbortController()
 if (import.meta.hot) import.meta.hot.dispose(() => pageLifetime.abort())
 
 type BrushMode = 'paint' | 'recolor' | 'relight'
+type WorldPoint = [number, number, number]
+type LampPlacement = { direction: DirectionPoint; pivot: WorldPoint }
 
 interface SessionRecovery {
   source: BundledScene | File
@@ -41,6 +46,8 @@ interface SessionRecovery {
   roomPose?: CameraPose
   debugPose?: CameraPose
   brushMode?: BrushMode
+  placement?: LampPlacement
+  artwork?: ReturnType<typeof createProjectorArtwork>
 }
 
 function offerRecovery(message: string, details: unknown, recovery: SessionRecovery) {
@@ -89,6 +96,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   const debugControl = element('debug-control', 'div')
   const debugLegend = element('debug-legend', 'output')
   const roomOptions = element('room-options', 'fieldset')
+  const directionButton = element('light-direction', 'button'), guide = element('projector-guide', 'canvas')
   const roomMaterials = element('room-materials', 'input')
   const lightPaths = element('light-paths', 'input')
   const beamWidth = element('beam-width', 'input'), beamDensity = element('beam-density', 'input')
@@ -130,6 +138,13 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   let materialUpload: Promise<void> | undefined
   let exportJob: Promise<ImageData> | undefined
   let exportStarted: number | undefined
+  let projector: {
+    model: Awaited<ReturnType<typeof prepareProjectorModel>>
+    placement: LampPlacement
+    pose: ProjectorPose
+    designView: ReturnType<typeof buildDesignView>
+  } | undefined
+  let previewPivot: WorldPoint | undefined
 
   function updateMaterialLegend() {
     const info = materialDebug[currentView]
@@ -211,14 +226,16 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
 
   function fail(error: unknown, message = 'Rendering stopped.') {
     if (events.signal.aborted) return
+    pad?.finishStroke()
     const snapshot: SessionRecovery = activeFiles && pad ? {
-      ...activeFiles, drawing: pad.snapshot(), view: currentView,
+      ...activeFiles, view: currentView,
       roomPose: camera?.savedPose(roomFraming), debugPose: camera?.savedPose(sceneFraming),
-      brushMode,
+      brushMode, placement: projector?.placement, artwork: projector?.model.artwork,
     } : recovery ?? { source: initialScene, files: [], view: initialView }
     lifetime.abort()
     causticStatus.textContent = 'Computation stopped.'
-    offerRecovery(message + (snapshot.drawing ? ' Your drawing is held in this tab.' : ''), error, snapshot)
+    const hasDrawing = snapshot.artwork?.hasPaint() || snapshot.drawing
+    offerRecovery(message + (hasDrawing ? ' Your drawing is held in this tab.' : ''), error, snapshot)
   }
   device.addEventListener('uncapturederror', event => fail(new Error(`GPU error: ${event.error.message}`)), events)
   void device.lost.then(info => fail(new Error(`GPU device lost. ${info.message}`), 'The GPU stopped responding.'))
@@ -232,7 +249,10 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     size: [lens.sizeX, receiver.z, lens.sizeY],
   }
   let roomFraming = defaultFraming, sceneFraming = defaultFraming
-  camera = createFreeCamera(canvas, defaultFraming, () => frameLoop?.requestFrame())
+  camera = createFreeCamera(canvas, defaultFraming, () => {
+    syncDirection()
+    frameLoop?.requestFrame()
+  })
   const viewportTransform = mat4.identity()
 
   function composition() {
@@ -240,6 +260,60 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     return roomViewport(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight),
       panelRect.right, panelRect.top, topbar.getBoundingClientRect().bottom)
   }
+
+  function canvasProjection() {
+    const rect = composition()
+    const cssWidth = Math.max(1, canvas.clientWidth), cssHeight = Math.max(1, canvas.clientHeight)
+    const vp = camera!.update(rect.width / rect.height)
+    viewportTransform[0] = rect.width / cssWidth
+    viewportTransform[5] = rect.height / cssHeight
+    viewportTransform[12] = rect.left / cssWidth
+    viewportTransform[13] = 1 - (2 * rect.top + rect.height) / cssHeight
+    return mat4.multiply(viewportTransform, vp, vp)
+  }
+
+  // Right and forward on the disc map to world X/Z. This orthogonal matrix is its own inverse.
+  function cameraRelative([x, y]: DirectionPoint): DirectionPoint {
+    const yaw = camera!.currentPose(roomFraming).yaw
+    const c = Math.cos(yaw), s = Math.sin(yaw)
+    return [c * x + s * y, s * x - c * y]
+  }
+
+  function syncDirection() {
+    if (projector) directionControl.set(cameraRelative(projector.placement.direction))
+  }
+
+  function aimCenter(): WorldPoint {
+    const current = projector!
+    const coverage = active?.state.target?.values
+    if (coverage) {
+      const center = paintedPivot(current.designView, current.pose.opticalToWorld, coverage)
+      if (center) return center
+    }
+    return current.model.artwork.hasPaint() ? current.placement.pivot : current.model.rig.center
+  }
+
+  const directionControl = createProjectorDirection(directionButton, point => {
+    if (!point) {
+      guide.hidden = true
+      previewPivot = undefined
+      if (!switching && !exportJob) frameLoop?.setPaused(false)
+      return
+    }
+    if (!projector || switching || exportJob) return
+    if (!previewPivot) {
+      pad?.finishStroke()
+      previewPivot = aimCenter()
+      frameLoop?.setPaused(true)
+    }
+    const [x, y] = cameraRelative(point)
+    const matrix = projector.model.rig.pose({ x, y }, previewPivot).opticalToWorld
+    drawProjectorGuide(guide, canvasProjection(), [matrix[12], matrix[13], matrix[14]], previewPivot)
+  }, point => {
+    if (!activeFiles || switching || exportJob) { syncDirection(); return }
+    const placement = { direction: cameraRelative(point), pivot: aimCenter() }
+    void loadScene(activeFiles.source, activeFiles.files, currentView, undefined, placement)
+  }, events.signal)
 
   const imageExport = createImageExport({
     signal: events.signal,
@@ -296,7 +370,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     if (!active?.canOptimize) {
       causticStatus.textContent = active?.state.optics.incidentIrradiance === 0 ? 'The lamp is off' : 'Preview only'
     } else if (!hasTarget) {
-      causticStatus.textContent = 'Scene lighting'
+      causticStatus.textContent = projector?.model.artwork.hasPaint() ? 'Strokes out of view' : 'Scene lighting'
     } else if (optimizationDone) {
       causticStatus.textContent = runStarted ? `Done in ${seconds()} s` : 'Done'
     } else {
@@ -305,6 +379,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   }
 
   function changeView(mode: BeamView = currentView) {
+    directionControl.cancel()
     currentView = mode
     const debug = mode !== 'lit'
     debugControl.hidden = !debug
@@ -412,7 +487,8 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   }
   lifetime.signal.addEventListener('abort', () => layoutObserver.disconnect(), { once: true })
 
-  function drawSceneFrame(scene: SceneSession, steps: number, mode: BeamView) {
+  function drawSceneFrame(scene: SceneSession, steps: number, mode: BeamView,
+    roomOutput?: GPUTexture, previewOutput?: GPUTexture) {
     const ratio = Math.min(window.devicePixelRatio, config.rendering.maxPixelRatio)
     const limit = device.limits.maxTextureDimension2D
     const cssWidth = Math.max(1, canvas.clientWidth), cssHeight = Math.max(1, canvas.clientHeight)
@@ -423,17 +499,8 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       canvas.height = height
     }
     const encoder = device.createCommandEncoder()
-    const rect = composition()
-    // Fit every camera in the visible rectangle. The projection still maps to the full
-    // canvas, so camera rays and G-buffer depth keep the same pixel coordinates.
-    const viewProjection = camera!.update(rect.width / rect.height)
-    viewportTransform[0] = rect.width / cssWidth
-    viewportTransform[5] = rect.height / cssHeight
-    viewportTransform[12] = rect.left / cssWidth
-    viewportTransform[13] = 1 - (2 * rect.top + rect.height) / cssHeight
-    mat4.multiply(viewportTransform, viewProjection, viewProjection)
-    const done = scene.render(encoder, context.getCurrentTexture(), previewContext!.getCurrentTexture(),
-      viewProjection, mode, steps)
+    const done = scene.render(encoder, roomOutput ?? context.getCurrentTexture(), previewOutput ?? previewContext!.getCurrentTexture(),
+      canvasProjection(), mode, steps)
     return { done, commands: encoder.finish() }
   }
 
@@ -456,12 +523,36 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     },
   }
 
+  async function prepareProjectorModel(source: BundledScene | File, files: File[], artwork = createProjectorArtwork()) {
+    const asset: Awaited<ReturnType<typeof readImportedModel>> & { sourceTextures?: CoveSourceState } =
+      typeof source === 'string' ? await readBundledScene(source, events.signal)
+      : await readImportedModel(source, files, events.signal)
+    events.signal.throwIfAborted()
+    const { receiver: fitted, height } = placeObjOnReceiver(asset.mesh, lens, receiver)
+    const opticalToWorld = mat4.multiply(mat4.translation([0, fitted.z, 0]), mat4.rotationX(Math.PI / 2))
+    const geometry = buildSceneGeometry(fitted, { mesh: asset.mesh, receiverFloor: source !== 'smugglers-cove' })
+    geometry.materials = asset.materials
+    const framing: CameraFraming = {
+      target: [0, height / 2, 0], size: [fitted.sizeX, height, fitted.sizeY],
+    }
+    const maps = asset.sourceTextures ? {
+      source: asset.sourceTextures, materials: asset.materials,
+      missing: asset.sourceTextures.missing, upgrades: asset.sourceTextures.upgrades,
+    } : undefined
+    return { rig: createProjectorRig(geometry, fitted, opticalToWorld), fitted, framing, maps, artwork, warnings: asset.warnings }
+  }
+
   async function loadScene(source: BundledScene | File, files: File[] = [], view: BeamView = 'lit',
-    saved?: SessionRecovery) {
+    saved?: SessionRecovery, newPlacement?: LampPlacement) {
     if (switching || events.signal.aborted) return
+    directionControl.cancel()
+    pad?.finishStroke()
+    const resumeMapRestore = !newPlacement || !!restoreRequest
+    const refocusDirection = newPlacement && document.activeElement === directionButton
     restoreRequest?.abort()
     restoreRequest = undefined
     switching = true
+    panel.inert = true
     imageExport.refresh()
     updateRestoreButton()
     roomOptions.disabled = true
@@ -470,29 +561,22 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     const name = typeof source === 'string' ? bundledScenes[source].name : source.name
     const roomCamera = preset && 'roomCamera' in preset ? preset.roomCamera : undefined
     sceneStatus.title = ''
-    sceneStatus.textContent = `Loading ${name}…`
+    sceneStatus.textContent = newPlacement ? 'Turning light…' : `Loading ${name}…`
     let candidate: SceneSession | undefined
     let loaded = false
-    let warnings = new Set<string>()
     try {
       if (exportJob) await exportJob.catch(() => {})
+      if (materialUpload) await materialUpload.catch(() => {})
       if (events.signal.aborted) return
-      const asset: Awaited<ReturnType<typeof readImportedModel>> & { sourceTextures?: CoveSourceState } =
-        typeof source === 'string' ? await readBundledScene(source, events.signal)
-        : await readImportedModel(source, files, events.signal)
+      const model = newPlacement && projector ? projector.model : await prepareProjectorModel(source, files, saved?.artwork)
       if (events.signal.aborted) return
-      warnings = asset.warnings
-      const bounds = placeObjOnReceiver(asset.mesh, lens, receiver)
-      const fitted = bounds.receiver
-      // Place the fitted receiver on the world floor, with the lamp directly above it.
-      const opticalToWorld = mat4.multiply(mat4.translation([0, fitted.z, 0]), mat4.rotationX(Math.PI / 2))
-      const geometry = buildSceneGeometry(fitted, {
-        mesh: asset.mesh, receiverFloor: source !== 'smugglers-cove',
-      })
-      geometry.materials = asset.materials
-      const framing: CameraFraming = {
-        target: [0, bounds.height / 2, 0], size: [fitted.sizeX, bounds.height, fitted.sizeY],
-      }
+      const { warnings, rig } = model
+      const placement: LampPlacement = newPlacement ?? saved?.placement ?? { direction: [0, 0], pivot: rig.center }
+      const [x, y] = placement.direction
+      const pose = rig.pose({ x, y }, placement.pivot)
+      const { opticalToWorld, receiver: fitted } = pose
+      const geometry = rig.geometryFor(pose)
+      if (model.maps) geometry.materials = model.maps.materials
       const { mesh } = geometry
       const storageLimit = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize)
       if (mesh.vertices.byteLength > device.limits.maxBufferSize || mesh.indices.byteLength > device.limits.maxBufferSize ||
@@ -509,19 +593,29 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       if (events.signal.aborted) return
       device.pushErrorScope('out-of-memory')
       device.pushErrorScope('validation')
+      let roomOutput: GPUTexture | undefined, previewOutput: GPUTexture | undefined
       try {
         candidate = await createSceneSession(device, format, opticalToWorld, geometry, fitted, designView,
-          message => warnings.add(message))
+          message => warnings.add(message), newPlacement ? active?.materialTextures : undefined)
         if (events.signal.aborted) return
         candidate.setMaterialsEnabled(roomMaterials.checked)
         candidate.setLightPathsVisible(lightPaths.checked)
         candidate.setBeamWidth(beamWidth.valueAsNumber / 100)
         candidate.setBeamDensity(beamDensity.valueAsNumber / 100)
         candidate.setEnvironmentFill(fillStrength.valueAsNumber / 100, fillColor.value)
-        // Include G-buffer allocation and first-hit splatting in the same validation scope.
-        device.queue.submit([drawSceneFrame(candidate, 0, 'lit').commands])
+        // Validate the new G-buffer and splats without flashing an unpainted room over the artwork.
+        if (model.artwork.hasPaint()) {
+          const attachment = (width: number, height: number) => device.createTexture({
+            size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT,
+          })
+          roomOutput = attachment(canvas.width, canvas.height)
+          previewOutput = attachment(fitted.width, fitted.height)
+        }
+        device.queue.submit([drawSceneFrame(candidate, 0, 'lit', roomOutput, previewOutput).commands])
         await device.queue.onSubmittedWorkDone()
       } finally {
+        roomOutput?.destroy()
+        previewOutput?.destroy()
         const [validation, memory] = await Promise.all([device.popErrorScope(), device.popErrorScope()])
         const error = validation ?? memory
         if (error) throw new Error(error.message || 'GPU could not prepare this scene.')
@@ -531,17 +625,18 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       const next = candidate
       let lastShapeVersion: number | undefined
       const newPad = createDrawingPad(targetCanvas, fitted, target => {
-        hasTarget = next.setTarget(target)
+        hasTarget = next.setTarget(target, model.artwork.hasPaint())
         recolor.disabled = relight.disabled = brushExposure.disabled = !hasTarget
         if (!hasTarget && active === next) setBrushMode('paint')
         if (lastShapeVersion !== target.version) {
           lastShapeVersion = target.version
           optimizationDone = false
           if (runTimer !== undefined) runStarted = performance.now()
-          updateRunState()
         }
+        if (active === next) updateRunState()
         frameLoop?.requestFrame()
-      }, designView, canUndo => { undoButton.disabled = !canUndo }, saved?.drawing)
+      }, designView, canUndo => { undoButton.disabled = !canUndo }, saved?.drawing,
+      { artwork: model.artwork, opticalToWorld, clearOnOpen: !!newPlacement })
       newPad.setBrush(Number(brushSize.value))
       newPad.setHardness(brushHardness.valueAsNumber / 100)
       newPad.setColor(brushColor.value)
@@ -550,27 +645,25 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       active?.destroy()
       pad = newPad
       active = next
-      setBrushMode(hasTarget ? saved?.brushMode ?? 'paint' : 'paint')
+      projector = { model, pose, placement, designView }
+      setBrushMode(hasTarget ? (newPlacement ? brushMode : saved?.brushMode) ?? 'paint' : 'paint')
       activeFiles = { source, files }
-      originalMaps = asset.sourceTextures ? {
-        source: asset.sourceTextures, materials: asset.materials,
-        missing: asset.sourceTextures.missing, upgrades: asset.sourceTextures.upgrades,
-      } : undefined
+      originalMaps = model.maps
       candidate = undefined
-      sceneFraming = framing
-      const aperture = next.state.lens
-      const roomHeight = fitted.z + incidentColumnHeight(fitted.z, Math.max(aperture.sizeX, aperture.sizeY))
-      // Frame the shore itself so the overhead lamp does not push the
-      // starting view away from the surfaces the artist wants to paint.
-      roomFraming = roomCamera ? { ...sceneFraming, ...roomCamera } : {
-        ...sceneFraming, azimuth: 0.65,
-        lampTop: { y: roomHeight, width: aperture.sizeX, depth: aperture.sizeY },
+      if (!newPlacement) {
+        sceneFraming = model.framing
+        const aperture = sceneLamp(model.fitted).lens
+        const roomHeight = model.fitted.z + incidentColumnHeight(model.fitted.z, Math.max(aperture.sizeX, aperture.sizeY))
+        roomFraming = roomCamera ? { ...sceneFraming, ...roomCamera } : {
+          ...sceneFraming, azimuth: 0.65,
+          lampTop: { y: roomHeight, width: aperture.sizeX, depth: aperture.sizeY },
+        }
       }
       causticCanvas.width = fitted.width
       causticCanvas.height = fitted.height
-      for (const c of [targetCanvas, causticCanvas]) {
-        c.style.setProperty('--scene-aspect', String(fitted.sizeX / fitted.sizeY))
-        c.style.aspectRatio = String(fitted.sizeX / fitted.sizeY)
+      for (const canvas of [targetCanvas, causticCanvas]) {
+        canvas.style.setProperty('--scene-aspect', String(fitted.sizeX / fitted.sizeY))
+        canvas.style.aspectRatio = String(fitted.sizeX / fitted.sizeY)
       }
       activePreset = typeof source === 'string' ? source : undefined
       sceneSelect.value = activePreset ?? ''
@@ -582,8 +675,9 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
       }
       // The model credit lives in the scene picker's tooltip.
       sceneSelect.title = activePreset ? credit.textContent : ''
-      if (view !== 'lit') beamSelect.value = view
-      changeView(view)
+      const nextView = newPlacement ? currentView : view
+      if (nextView !== 'lit') beamSelect.value = nextView
+      changeView(nextView)
       if (saved?.roomPose) camera!.restorePose(saved.roomPose, roomFraming)
       if (saved?.debugPose) camera!.restorePose(saved.debugPose, sceneFraming)
       activeLabel = name
@@ -601,17 +695,22 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     } finally {
       candidate?.destroy()
       switching = false
+      panel.inert = false
+      syncDirection()
       updateRestoreButton()
       imageExport.refresh()
       if (!events.signal.aborted) importButton.disabled = folderButton.disabled = sceneSelect.disabled = false
       if (!events.signal.aborted && active) {
         roomOptions.disabled = false
+        if (refocusDirection && !roomOptions.hidden && document.activeElement === document.body) {
+          directionButton.focus({ preventScroll: true })
+        }
         frameLoop ??= createFrameLoop(device, encodeFrame, {
           maxStepsPerFrame: config.maxStepsPerFrame, training: trainingWork, onError: fail,
         })
         updateRunState()
         frameLoop.requestFrame()
-        if (loaded && originalMaps) void restoreOriginalMaps()
+        if (loaded && originalMaps && resumeMapRestore) void restoreOriginalMaps()
       }
     }
   }

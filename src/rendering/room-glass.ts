@@ -1,13 +1,14 @@
 import { mat4 } from 'wgpu-matrix'
-import type { Mat4 } from 'wgpu-matrix'
+import type { Mat3, Mat4 } from 'wgpu-matrix'
 import type { LensState } from '../contracts'
 import source from './shaders/room-glass.wgsl?raw'
 
 // The visible shell can use a coarser mesh than the optical simulation.
 const maxSurfaceCells = 96
 
-export function createRoomGlass(device: GPUDevice) {
-  const data = new Float32Array(28)
+export function createRoomGlass(device: GPUDevice, referenceRotation: Mat3) {
+  const data = new Float32Array(40)
+  data.set(referenceRotation, 28)
   const words = new Uint32Array(data.buffer)
   const inverse = mat4.identity()
   const uniform = device.createBuffer({

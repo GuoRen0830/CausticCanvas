@@ -5,6 +5,7 @@ struct GlassFrame {
   cells: vec2u,
   aperture: vec2f,
   reflectance: f32,
+  referenceRotation: mat3x3f,
 }
 @group(0) @binding(0) var<uniform> glass: GlassFrame;
 @group(0) @binding(1) var<storage, read> physicalHeight: array<f32>;
@@ -110,8 +111,8 @@ fn shellFS(v: ShellVertex) -> @location(0) vec4f {
   let facing = clamp(abs(dot(polished, view)), 0.0, 1.0);
   let fresnel = glass.reflectance + (1.0 - glass.reflectance) * pow(1.0 - facing, 5.0);
 
-  let r = reflect(-view, polished);
-  let rayWidth = fwidth(reflect(-view, n));
+  let r = glass.referenceRotation * reflect(-view, polished);
+  let rayWidth = fwidth(glass.referenceRotation * reflect(-view, n));
   let key = studioStrip(r, rayWidth, vec3f(0.82, -0.58, 0), vec3f(-0.48, -0.68, -0.56), 0.085);
   let rim = studioStrip(r, rayWidth, vec3f(0.35, 0.74, -0.58), vec3f(0.85, -0.46, -0.10), 0.055);
   let sky = smoothstep(-0.45, 0.75, -r.z);

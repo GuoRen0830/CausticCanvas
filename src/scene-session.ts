@@ -13,6 +13,7 @@ import type { EnvironmentColor } from './rendering/beam-frame'
 import { defaultBeamAppearance } from './rendering/room-light-paths'
 import { createCausticDisplay } from './rendering/caustic-display'
 import type { SceneGeometry } from './rendering/scene-mesh'
+import type { MaterialTextureCache } from './rendering/scene-materials'
 import { createSceneRenderer } from './rendering/scene-renderer'
 import type { renderRoomExport } from './rendering/room-export'
 import { createSimulation } from './simulation'
@@ -22,6 +23,7 @@ import { createSimulation } from './simulation'
 export async function createSceneSession(
   device: GPUDevice, format: GPUTextureFormat, opticalToWorld: Mat4, geometry: SceneGeometry, receiver: ReceiverPlane, designView: DesignView,
   warn: (message: string) => void = console.warn,
+  sharedTextures?: MaterialTextureCache,
 ) {
   const lamp = sceneLamp(receiver)
   // Training writes to optimizer-owned buffers. The original lens is also the
@@ -51,7 +53,7 @@ export async function createSceneSession(
   }
 
   try {
-    scene = await createSceneRenderer(device, geometry.mesh, opticalToWorld, geometry.materials, warn)
+    scene = await createSceneRenderer(device, geometry.mesh, opticalToWorld, geometry.materials, warn, sharedTextures)
     beams = createBeamRenderer(device, format, opticalToWorld,
       config.rendering.causticExposure, geometry, lamp.optics.lensIOR / lamp.optics.outsideIOR)
     let environmentLight: number = config.rendering.environmentLight
@@ -82,6 +84,7 @@ export async function createSceneSession(
     let lightPathsVisible = true
     const beamAppearance = { ...defaultBeamAppearance }
     let materialsEnabled = true
+    let artworkHidden = false
     let roomExposure: number = config.rendering.causticExposure
     let evaluation: 'current' | 'previous' | 'missing' = 'current'
     let resultUpdated = false
@@ -114,11 +117,17 @@ export async function createSceneSession(
     // expose for the irradiance a fully painted pixel would get if all light
     // landed on the drawing, so the drawing reads white whatever its area and
     // stray light stays as dark as its share of the power.
-    let exposedVersion: number | null = null
+    let exposedVersion: number | null | undefined = null
     const exposeFor = (target: TargetImage | null) => {
       const version = target?.version ?? null
       if (version === exposedVersion) return
       exposedVersion = version
+      if (artworkHidden) {
+        roomExposure = 0
+        display!.setExposure(0)
+        beams!.setExposure(0)
+        return
+      }
       let paintedArea = 0
       if (target) {
         for (let i = 0; i < target.values.length; i++) paintedArea += target.values[i] * (designView.surfaceAreas[i] ?? 0)
@@ -162,10 +171,10 @@ export async function createSceneSession(
     }
 
     return {
-      state, canOptimize: !!optimizer, destroy, train, prepareDisplay,
+      state, canOptimize: !!optimizer, destroy, train, prepareDisplay, materialTextures: scene.materialTextures,
       replaceMaterials: scene.replaceMaterials,
       mapCoverage: scene.mapCoverage,
-      setTarget(target: TargetImage | null) {
+      setTarget(target: TargetImage | null, hasSurfacePaint = false) {
         if (target?.colors && target.colors.length !== 3 * target.values.length) {
           throw new Error('Brush colors must have one RGB triplet per target pixel.')
         }
@@ -173,12 +182,19 @@ export async function createSceneSession(
           throw new Error('Local exposure must have one gain per target pixel.')
         }
         state.target = target?.values.some((value, i) => value > 0 && designView.surfaceAreas[i] > 0) ? target : null
+        const hidden = !state.target && hasSurfacePaint
+        if (hidden !== artworkHidden) {
+          artworkHidden = hidden
+          beams!.setLightPathsVisible(lightPathsVisible && !hidden)
+          // Re-expose the uniform lens after Clear, even though both targets are empty.
+          exposedVersion = undefined
+        }
         if (!state.target) trainingInProgress = false
         return state.target !== null
       },
       setLightPathsVisible(value: boolean) {
         lightPathsVisible = value
-        beams!.setLightPathsVisible(value)
+        beams!.setLightPathsVisible(value && !artworkHidden)
       },
       setBeamWidth(value: number) {
         if (Number.isFinite(value)) beamAppearance.width = Math.max(0, Math.min(1, value))
@@ -221,7 +237,8 @@ export async function createSceneSession(
         return renderRoomExport(device, {
           geometry, opticalToWorld, result, scene: scene!, exposure: roomExposure,
           environmentLight, environmentColor, incidentIrradiance: state.optics.incidentIrradiance,
-          relativeIOR: state.optics.lensIOR / state.optics.outsideIOR, colorFilter, lightPathsVisible, materialsEnabled,
+          relativeIOR: state.optics.lensIOR / state.optics.outsideIOR, colorFilter,
+          lightPathsVisible: lightPathsVisible && !artworkHidden, materialsEnabled,
           beamAppearance: { ...beamAppearance },
         }, request)
       },

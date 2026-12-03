@@ -71,6 +71,18 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
       throw Error('Collimated light on the polished plate acquired a lens-center highlight or disappeared.')
     }
 
+    // Keep the same optical camera and plate. When the whole rig is viewed
+    // sideways in the room, the plate sees the dimmer horizon instead of the sky.
+    const sideGeometry = { ...geometry, referenceFromOptical: mat4.rotationY(Math.PI / 2) }
+    for (const materialsEnabled of [true, false]) {
+      const ambient = { ...source, exposure: 0, environmentLight: 0.3, materialsEnabled }
+      const top = await renderRoomExport(device, ambient, request)
+      const side = await renderRoomExport(device, { ...ambient, geometry: sideGeometry }, request)
+      if (pixel(top, 37, 23, 0) < pixel(side, 37, 23, 0) + 4) {
+        throw Error('Tilting the projector rotated the exported environment fill with it.')
+      }
+    }
+
     // Keep geometry and light fixed. The rasterized normal tilts 45 degrees;
     // orbiting just past its horizon must retain the illuminated dielectric.
     const vertices = mesh.vertices.slice()

@@ -29,11 +29,13 @@ test('replacement keeps the last complete material set on cancellation, decode f
     createBindGroup: x => x, createSampler: x => x, createShaderModule: x => x,
     createRenderPipeline: () => ({ getBindGroupLayout: i => i }),
   }
-  let releaseSlow, renderer
+  let releaseSlow, renderer, reaimed
+  const decodes = new Map()
   try {
     globalThis.GPUBufferUsage = { VERTEX: 1, INDEX: 2, UNIFORM: 4, COPY_DST: 8 }
     globalThis.GPUTextureUsage = { RENDER_ATTACHMENT: 1, TEXTURE_BINDING: 2, COPY_DST: 4 }
     globalThis.createImageBitmap = async file => {
+      decodes.set(file, (decodes.get(file) ?? 0) + 1)
       if (file.name === 'broken.png') throw Error('invalid bytes')
       if (file.name === 'slow.png') await new Promise(r => { releaseSlow = r })
       return { width: 1, height: 1, close() {} }
@@ -43,9 +45,9 @@ test('replacement keeps the last complete material set on cancellation, decode f
       uvs1: new Float32Array(6), draws: [3,1].map(uvMask => ({ firstIndex: 0, indexCount: 3, material: 'paint', uvMask })) }
     const chart = mat => new Map([['paint',{ color: [1,1,1], ...mat }]])
     const next = (mat, signal = new AbortController().signal) => renderer.replaceMaterials(chart(mat), signal)
-    const group = () => {
+    const group = (owner = renderer) => {
       const groups = []
-      renderer.draw({ setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed() {},
+      owner.draw({ setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed() {},
         setBindGroup(i,g) { if (i === 1) groups.push(g) } })
       return groups
     }
@@ -84,9 +86,24 @@ test('replacement keeps the last complete material set on cancellation, decode f
     assert.equal(scopes.length,0)
     assert.equal(group()[0], active[0])
     assert.equal(renderer.mapCoverage(['emissiveMap']).mappedTriangles, 2)
+    const decodeCount = decodes.get(shared)
+    const color = byBinding(active[0],13), linear = byBinding(active[0],11)
+    const fail = message => { throw Error(message) }
+    reaimed = await createSceneRenderer(device, tri, mat4.rotationX(0.6),
+      chart({ map:shared, occlusionMap:shared }), fail, renderer.materialTextures)
+    const turned = group(reaimed)[0]
+    assert.equal(byBinding(turned,1), color)
+    assert.equal(byBinding(turned,11), linear)
+    assert.equal(decodes.get(shared), decodeCount, 'rotating must reuse both sRGB and data textures')
+    await assert.rejects(createSceneRenderer(device, tri, mat4.identity(),
+      chart({ map:shared, normalMap:new File(['!'],'broken.png') }), fail, renderer.materialTextures), /Cannot decode/)
     await next({ emissive: [2,0,0] })
     assert.equal(byBinding(group()[0],0).buffer.data[9],1, 'an emissive factor enables shading without a texture')
+    assert.ok(!color.destroyed && !linear.destroyed, 'the re-aimed scene still owns its material maps')
+    reaimed.destroy()
+    assert.ok(color.destroyed && linear.destroyed, 'a failed candidate must release every map it borrowed')
   } finally {
+    reaimed?.destroy()
     renderer?.destroy()
     for (const [k,v] of original) if (v === undefined) delete globalThis[k]; else globalThis[k] = v
     await site.close()

@@ -10,10 +10,12 @@
   import { checkPresentation } from './presentation-check.ts'
   import { checkPreviewSplatBounds } from './preview-splat-bounds-check.ts'
   import { checkDrawingRecovery } from './drawing-recovery-check.ts'
+  import { checkProjectorDirection } from './projector-direction-check.ts'
   import { checkUniformIllumination, checkUniformReset } from './uniform-illumination-check.ts'
   const log = line => { document.querySelector('#output').textContent += '\n' + line }
   try {
     checkDrawingRecovery(log)
+    checkProjectorDirection(log)
     await checkObjMesh(log)
     await checkPreviewLod(log)
     checkUniformIllumination(log)

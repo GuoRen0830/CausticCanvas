@@ -1,4 +1,4 @@
-import type { Mat4 } from 'wgpu-matrix'
+import type { Mat3, Mat4 } from 'wgpu-matrix'
 import type { ForwardResult } from '../contracts'
 import { beamVolumeBounds, createBeamVolume } from './beam-volume'
 import { createRoomGlass } from './room-glass'
@@ -12,10 +12,10 @@ export interface BeamAppearance {
 export const defaultBeamAppearance: BeamAppearance = { width: 0, density: 1 }
 
 // Each orbit re-integrates the same refracted light field along the new camera rays.
-export function createRoomLightPaths(device: GPUDevice, layout: GPUBindGroupLayout, fullResolution = false) {
+export function createRoomLightPaths(device: GPUDevice, layout: GPUBindGroupLayout, referenceRotation: Mat3, fullResolution = false) {
   const volume = createBeamVolume(device, fullResolution)
   const march = createVolumeMarch(device, fullResolution)
-  const glass = createRoomGlass(device)
+  const glass = createRoomGlass(device, referenceRotation)
   let sampledResult: ForwardResult | undefined
   let sampledFilter: GPUTextureView | undefined
   let sampledCorners: GPUTextureView | undefined

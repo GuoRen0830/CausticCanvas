@@ -16,6 +16,7 @@
           aria-describedby="camera-help"
           title="Drag to look · WASD to move · Q/E down/up · Shift to fly faster · Right-drag to pan · Scroll to fly · Double-click to reset"
         ></canvas>
+        <canvas id="projector-guide" aria-hidden="true" hidden></canvas>
       </section>
 
       <header id="topbar">
@@ -140,6 +141,15 @@
             <label for="fill-strength">Fill</label>
             <input id="fill-strength" aria-label="Fill strength" type="range" min="0" max="100" value="5" />
             <input id="fill-color" aria-label="Fill color" title="Choose the environment fill color" type="color" value="#ffffff" />
+          </div>
+          <div id="direction-settings">
+            <label for="light-direction">Light direction</label>
+            <button id="light-direction" type="button" role="slider" aria-label="Light direction"
+              aria-controls="gpu-canvas target-canvas" aria-valuemin="0" aria-valuemax="90" aria-valuenow="0"
+              aria-valuetext="Overhead" aria-description="Use arrow keys to move the lamp. Home returns it overhead."
+              title="Click or drag to place the light. Center for overhead, edge for side light.">
+              <span aria-hidden="true"></span>
+            </button>
           </div>
         </fieldset>
         <div id="debug-control" hidden>

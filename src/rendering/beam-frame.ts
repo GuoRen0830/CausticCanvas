@@ -1,8 +1,8 @@
-import { mat4, type Mat4 } from 'wgpu-matrix'
+import { mat3, mat4, type Mat4 } from 'wgpu-matrix'
 import type { LensState } from '../contracts'
 
 export type EnvironmentColor = readonly [number, number, number]
-export const beamFrameFloats = 48
+export const beamFrameFloats = 60
 const white: EnvironmentColor = [1, 1, 1]
 
 interface FrameLighting {
@@ -16,14 +16,17 @@ interface FrameLighting {
 
 // Shared binary layout with Frame in beam-common.wgsl. Each renderer owns its
 // uniform and scratch matrices so an export can use a different projection.
-export function createBeamFrame(device: GPUDevice, opticalToWorld: Mat4, label: string) {
+export function createBeamFrame(device: GPUDevice, opticalToWorld: Mat4, label: string, referenceFromOptical?: Mat4) {
   const data = new Float32Array(beamFrameFloats)
   const words = new Uint32Array(data.buffer)
   const localVP = data.subarray(0, 16), inverseLocalVP = data.subarray(16, 32)
+  const referenceRotation = data.subarray(48, 60)
+  if (referenceFromOptical) mat3.fromMat4(referenceFromOptical, referenceRotation)
+  else mat3.identity(referenceRotation)
   const uniform = device.createBuffer({ label, size: data.byteLength,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   return {
-    uniform, localVP, inverseLocalVP,
+    uniform, localVP, inverseLocalVP, referenceRotation,
     update(viewProjection: Mat4, lens: Readonly<LensState>, width: number, height: number, mode: number,
       lighting: FrameLighting) {
       mat4.multiply(viewProjection, opticalToWorld, localVP)

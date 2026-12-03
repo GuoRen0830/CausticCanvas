@@ -59,6 +59,14 @@ body {
   cursor: grabbing;
 }
 
+#projector-guide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
 #gpu-canvas:focus-visible {
   outline-offset: -2px;
 }
@@ -543,13 +551,13 @@ h3 {
 
 #room-options {
   display: grid;
-  grid-template-columns: auto auto;
+  grid-template-columns: auto auto auto;
   column-gap: 12px;
   padding: 0 8px 0 10px;
 }
 
 #beam-settings {
-  grid-column: 1 / -1;
+  grid-column: 1 / 3;
   padding: 3px 0 5px;
 }
 
@@ -559,7 +567,7 @@ h3 {
 }
 
 #fill-settings {
-  grid-column: 1 / -1;
+  grid-column: 1 / 3;
   grid-template-columns: 6ch minmax(0, 1fr) 24px;
   gap: 6px;
   padding: 2px 0;
@@ -581,6 +589,57 @@ h3 {
 #fill-color::-webkit-color-swatch { border: 1px solid var(--ink-faint); border-radius: 50%; }
 #fill-color::-moz-color-swatch { border: 1px solid var(--ink-faint); border-radius: 50%; }
 #fill-color:hover:not(:disabled) { background: var(--hover); }
+
+#direction-settings {
+  grid-column: 3;
+  grid-row: 1 / span 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+#light-direction {
+  --light-x: 50%;
+  --light-y: 50%;
+  position: relative;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, transparent 49%, var(--line) 50%, transparent 54%),
+    linear-gradient(to right, transparent calc(50% - .5px), var(--line) 50%, transparent calc(50% + .5px)),
+    linear-gradient(to bottom, transparent calc(50% - .5px), var(--line) 50%, transparent calc(50% + .5px)),
+    radial-gradient(circle, #fff 28%, #ededf0);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+#light-direction:hover:enabled { border-color: var(--ink-faint); }
+#light-direction:disabled { opacity: .45; cursor: default; }
+
+#light-direction span {
+  position: absolute;
+  left: var(--light-x);
+  top: var(--light-y);
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid white;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .35);
+  pointer-events: none;
+}
 
 #room-options:has(#light-paths:not(:checked)) #beam-settings {
   display: none;
@@ -829,6 +888,23 @@ input[role='switch']:checked::before {
 }
 
 @media (max-width: 560px), (min-width: 761px) and (max-width: 900px) {
-  #room-options { grid-template-columns: minmax(0, 1fr); }
-  #room-options > label { justify-content: space-between; padding-block: 3px; }
+  #room-options { grid-template-columns: minmax(0, 1fr) auto; gap: 0 6px; }
+  #room-options > label { grid-column: 1; justify-content: space-between; padding-block: 3px; }
+  #beam-settings, #fill-settings { grid-column: 1; }
+  #direction-settings { grid-column: 2; grid-row: 1 / span 4; padding-left: 6px; }
+}
+
+@media (max-width: 450px), (min-width: 761px) and (max-width: 810px) {
+  #view-controls:has(#room-options:not([hidden])) #view-switch { flex-direction: column; align-items: stretch; }
+}
+
+@media (max-width: 360px) {
+  #view-controls:has(#room-options:not([hidden])) #view-switch { flex-direction: row; }
+  #room-options {
+    flex-basis: 100%;
+    margin: 3px 0 0;
+    padding: 2px 5px 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
 }
