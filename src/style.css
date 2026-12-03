@@ -417,7 +417,8 @@ h3 {
 }
 
 .brush,
-#beam-settings label {
+#beam-settings label,
+#fill-settings {
   display: grid;
   grid-template-columns: 8ch minmax(0, 1fr);
   align-items: center;
@@ -427,7 +428,8 @@ h3 {
 }
 
 .brush input,
-#beam-settings input {
+#beam-settings input,
+#fill-strength {
   width: 100%;
   margin: 0;
   accent-color: var(--ink);
@@ -555,6 +557,30 @@ h3 {
   grid-template-columns: 6ch minmax(0, 1fr);
   gap: 6px;
 }
+
+#fill-settings {
+  grid-column: 1 / -1;
+  grid-template-columns: 6ch minmax(0, 1fr) 24px;
+  gap: 6px;
+  padding: 2px 0;
+  border-top: 1px solid var(--line);
+}
+
+#fill-color {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  padding: 3px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+#fill-color::-webkit-color-swatch-wrapper { padding: 0; }
+#fill-color::-webkit-color-swatch { border: 1px solid var(--ink-faint); border-radius: 50%; }
+#fill-color::-moz-color-swatch { border: 1px solid var(--ink-faint); border-radius: 50%; }
+#fill-color:hover:not(:disabled) { background: var(--hover); }
 
 #room-options:has(#light-paths:not(:checked)) #beam-settings {
   display: none;

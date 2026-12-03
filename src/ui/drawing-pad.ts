@@ -1,10 +1,6 @@
 import type { DesignView } from '../optics/design-view'
 import type { TargetImage } from '../contracts'
-
-const sRGBToLinear = Float32Array.from({ length: 256 }, (_, byte) => {
-  const v = byte / 255
-  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
-})
+import { sRGBToLinear } from '../color'
 
 interface DrawingLayer {
   strokes: ImageData

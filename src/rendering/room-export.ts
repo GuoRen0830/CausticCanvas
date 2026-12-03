@@ -1,6 +1,6 @@
 import { mat4, type Mat4 } from 'wgpu-matrix'
 import type { ForwardResult } from '../contracts'
-import { createBeamFrame } from './beam-frame'
+import { createBeamFrame, type EnvironmentColor } from './beam-frame'
 import { createExportTransport } from './export-transport'
 import { createRoomLightPaths, defaultBeamAppearance, type BeamAppearance } from './room-light-paths'
 import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
@@ -18,6 +18,7 @@ interface ExportRoom {
   scene: Pick<Awaited<ReturnType<typeof createSceneRenderer>>, 'draw' | 'update'>
   exposure: number
   environmentLight: number
+  environmentColor?: EnvironmentColor
   incidentIrradiance: number
   relativeIOR: number
   colorFilter?: GPUTextureView

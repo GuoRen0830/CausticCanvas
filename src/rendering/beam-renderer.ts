@@ -4,7 +4,7 @@ import type { ForwardResult } from '../contracts'
 import { sceneAlbedoFormat, type SceneGeometry } from './scene-mesh'
 import type { SceneSurfaceMode } from './scene-renderer'
 import { createRoomLightPaths, defaultBeamAppearance } from './room-light-paths'
-import { createBeamFrame } from './beam-frame'
+import { createBeamFrame, type EnvironmentColor } from './beam-frame'
 import apertureUV from './shaders/aperture-uv.wgsl?raw'
 import commonShader from './shaders/beam-common.wgsl?raw'
 import roomRadiance from './shaders/room-radiance.wgsl?raw'
@@ -34,6 +34,7 @@ export function createBeamRenderer(
 ) {
   let exposure = initialExposure
   let environmentLight = 0, incidentIrradiance = 1
+  let environmentColor: EnvironmentColor | undefined
   let lightPathsVisible = true
   let colorFilter: GPUTextureView | undefined
   let filterRevision = 0
@@ -165,9 +166,13 @@ export function createBeamRenderer(
     setExposure(value: number) {
       exposure = value
     },
-    setEnvironmentLight(value: number) {
+    setEnvironmentLight(value: number, color?: EnvironmentColor) {
       if (!Number.isFinite(value) || value < 0) throw new Error('Environment light must be non-negative.')
+      if (color?.some(c => !Number.isFinite(c) || c < 0 || c > 1)) {
+        throw new Error('Environment tint must be linear RGB in the range [0, 1].')
+      }
       environmentLight = value
+      environmentColor = color
     },
     setReferenceIrradiance(value: number) {
       incidentIrradiance = value
@@ -205,7 +210,7 @@ export function createBeamRenderer(
       }
       const baseColorOnly = mode === 'lit' && !materialsEnabled
       frame.update(viewProjection, lens, output.width, output.height, modeId[mode],
-        { environmentLight, incidentIrradiance, exposure, colorFilter, materialsEnabled: !baseColorOnly })
+        { environmentLight, environmentColor, incidentIrradiance, exposure, colorFilter, materialsEnabled: !baseColorOnly })
 
       const targets = screenFor(output)
       const geometry = encoder.beginRenderPass({

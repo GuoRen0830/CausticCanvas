@@ -131,6 +131,17 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
         pixel(base, 18, 12, 1) > 3 || pixel(base, 18, 12, 2) > 3) {
       throw Error('The base-color export should keep red painted illumination and remove the polished highlight.')
     }
+    // On a red-lit patch, blue fill adds blue without changing direct red.
+    for (const materialsEnabled of [true, false]) {
+      const unfilled = materialsEnabled ? single : base
+      const blue = await renderRoomExport(device, {
+        ...colored, materialsEnabled, environmentLight: 0.3, environmentColor: [0, 0, 1],
+      }, request)
+      if (pixel(blue, 18, 12, 2) - pixel(unfilled, 18, 12, 2) < 10 ||
+          [0, 1].some(c => Math.abs(pixel(blue, 18, 12, c) - pixel(unfilled, 18, 12, c)) > 1)) {
+        throw Error('Blue environment fill must affect only blue surface radiance in either material mode.')
+      }
+    }
     if (tiled.width !== 73 || tiled.height !== 49 || tiled.data.length !== 73*49*4 ||
         tiled.data.some((v,i) => i % 4 === 3 ? v !== 255 : Math.abs(v-single.data[i]) > 2)) {
       throw Error('Tiled export changed the image, inserted row padding or lost edge pixels.')
@@ -160,6 +171,9 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     const dark = await renderRoomExport(device, colored, sideRequest)
     const paths = { ...colored, lightPathsVisible: true }
     const visible = await renderRoomExport(device, paths, sideRequest)
+    const tinted = await renderRoomExport(device, {
+      ...paths, environmentLight: 0.8, environmentColor: [0, 0, 1],
+    }, sideRequest)
     const visibleTiled = await renderRoomExport(device, paths, { ...sideRequest, tileSize: 24 })
     // Flat glass has a single physical ray direction for both reconstructions.
     // A colored, oblique, tiled frame exercises the shared-corner volume path.
@@ -171,6 +185,9 @@ export async function checkRoomExport(device: GPUDevice, report: (line: string) 
     }
     if (!rowDiffers(visible, dark, 9) || !rowDiffers(visible, dark, 24)) {
       throw Error('The enabled prism or refracted light was missing from the export.')
+    }
+    if ([0, 9, 24].some(y => rowDiffers(visible, tinted, y))) {
+      throw Error('Environment fill changed the backdrop, glass or airborne light on an empty sightline.')
     }
     if (visible.data.some((v,i) => Math.abs(v - visibleTiled.data[i]) > 2)) {
       throw Error('Splitting the volume integration into tiles introduced a seam.')

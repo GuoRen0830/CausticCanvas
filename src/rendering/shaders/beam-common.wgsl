@@ -10,6 +10,7 @@ struct Frame {
   exposure: f32,
   renderFlags: u32,
   lensCenterZ: f32,
+  environmentColor: vec3f,
 }
 
 // Fixed logarithmic scale relative to the incident lamp irradiance.

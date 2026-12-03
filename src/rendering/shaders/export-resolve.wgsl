@@ -14,7 +14,7 @@ fn exportSample(pixel: vec2i) -> vec3f {
   let base = litBaseColor(surface.rgb, materialLighting);
   let packed = textureLoad(sceneMaterial, pixel, 0).rg;
   let material = unpack4x8unorm(packed.x);
-  var ambient = base * frame.environmentLight * mix(0.35, 1.0, clamp(0.5 - 0.5 * n.z, 0.0, 1.0));
+  var ambient = base * frame.environmentLight * mix(0.35, 1.0, clamp(0.5 - 0.5 * n.z, 0.0, 1.0)) * frame.environmentColor;
   if (material.b > 0.5) {
     let ndc = (vec2f(pixel) + 0.5) / frame.targetSize * vec2f(2,-2) + vec2f(-1,1);
     let near = frame.inverseLocalVP * vec4f(ndc, 0, 1);

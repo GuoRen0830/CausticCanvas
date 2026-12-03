@@ -7,7 +7,7 @@ fn fullscreenVS(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 override materialLighting: bool = false;
 override encodeCanvas: bool = false;
 
-// Near-white lamp with a neutral hemispheric fill configured independently of the lamp.
+// Direct and scattered light share the lamp spectrum.
 const lampColor = vec3f(1.0, 0.97, 0.92);
 
 fn decodeNormal(pixel: vec2i) -> vec3f {
@@ -52,7 +52,7 @@ fn environmentPbr(base: vec3f, n: vec3f, v: vec3f, roughness: f32, metallic: f32
   let sky = clamp(0.5 - 0.5*n.z, 0.0, 1.0);
   let reflectedSky = clamp(0.5 - 0.5*reflect(-v,n).z, 0.0, 1.0);
   let envF = f0 + (max(vec3f(1.0-roughness),f0)-f0) * pow(1.0-nv, 5.0);
-  return frame.environmentLight * occlusion * ((1.0-metallic)*(vec3f(1)-envF)*base*mix(0.35,1.0,sky)
+  return frame.environmentColor * (frame.environmentLight * occlusion) * ((1.0-metallic)*(vec3f(1)-envF)*base*mix(0.35,1.0,sky)
     + envF * mix(0.35,1.0,mix(reflectedSky,0.5,roughness*roughness)));
 }
 

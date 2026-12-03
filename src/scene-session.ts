@@ -1,4 +1,5 @@
 import type { Mat4 } from 'wgpu-matrix'
+import { sRGBToLinear } from './color'
 import { config, sceneLamp } from './config'
 import type { AppState, ForwardModel, ForwardResult, LensOptimizer, ReceiverPlane, TargetImage } from './contracts'
 import { createFlatLens, createLens } from './geometry/lens-mesh'
@@ -8,6 +9,7 @@ import { createApertureColor } from './optics/aperture-color'
 import { createLensOptimizer } from './optimization/lens-optimizer'
 import { uniformIlluminationHeights } from './optimization/uniform-illumination'
 import { createBeamRenderer, type BeamView } from './rendering/beam-renderer'
+import type { EnvironmentColor } from './rendering/beam-frame'
 import { defaultBeamAppearance } from './rendering/room-light-paths'
 import { createCausticDisplay } from './rendering/caustic-display'
 import type { SceneGeometry } from './rendering/scene-mesh'
@@ -52,7 +54,9 @@ export async function createSceneSession(
     scene = await createSceneRenderer(device, geometry.mesh, opticalToWorld, geometry.materials, warn)
     beams = createBeamRenderer(device, format, opticalToWorld,
       config.rendering.causticExposure, geometry, lamp.optics.lensIOR / lamp.optics.outsideIOR)
-    beams.setEnvironmentLight(config.rendering.environmentLight)
+    let environmentLight: number = config.rendering.environmentLight
+    let environmentColor: EnvironmentColor = [1, 1, 1]
+    beams.setEnvironmentLight(environmentLight, environmentColor)
     display = createCausticDisplay(device, format)
     display.setExposure(config.rendering.causticExposure)
     forward = await createForwardModel(device, state, { designView })
@@ -182,6 +186,13 @@ export async function createSceneSession(
       setBeamDensity(value: number) {
         if (Number.isFinite(value)) beamAppearance.density = Math.max(0, value)
       },
+      setEnvironmentFill(strength: number, hex: string) {
+        if (!Number.isFinite(strength) || !/^#[0-9a-f]{6}$/i.test(hex)) return
+        const rgb = parseInt(hex.slice(1), 16)
+        environmentColor = [sRGBToLinear[rgb >>> 16], sRGBToLinear[(rgb >>> 8) & 255], sRGBToLinear[rgb & 255]]
+        environmentLight = Math.max(0, Math.min(1, strength))
+        beams!.setEnvironmentLight(environmentLight, environmentColor)
+      },
       setMaterialsEnabled(value: boolean) {
         materialsEnabled = value
       },
@@ -209,7 +220,7 @@ export async function createSceneSession(
         request.signal.throwIfAborted()
         return renderRoomExport(device, {
           geometry, opticalToWorld, result, scene: scene!, exposure: roomExposure,
-          environmentLight: config.rendering.environmentLight, incidentIrradiance: state.optics.incidentIrradiance,
+          environmentLight, environmentColor, incidentIrradiance: state.optics.incidentIrradiance,
           relativeIOR: state.optics.lensIOR / state.optics.outsideIOR, colorFilter, lightPathsVisible, materialsEnabled,
           beamAppearance: { ...beamAppearance },
         }, request)

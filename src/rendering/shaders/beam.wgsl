@@ -120,7 +120,7 @@ fn surfaceRadiance(pixel: vec2i, surface: vec4f) -> vec3f {
   let fill = frame.environmentLight * mix(0.35, 1.0, clamp(0.5 - 0.5 * n.z, 0.0, 1.0));
   let visible = textureLoad(sceneObject, pixel, 0);
   let irradiance = smoothedIrradiance(pixel, normalize(unpack4x8snorm(visible.g).xyz), visible.r);
-  return base * (fill + lampColor * (frame.exposure * irradiance / 3.14159265));
+  return base * (frame.environmentColor * fill + lampColor * (frame.exposure * irradiance / 3.14159265));
 }
 
 @fragment

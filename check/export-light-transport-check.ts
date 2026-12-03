@@ -1,6 +1,7 @@
 import { mat4 } from 'wgpu-matrix'
 import { createFlatLens, createLens } from '../src/geometry/lens-mesh'
 import { uniformIlluminationHeights } from '../src/optimization/uniform-illumination'
+import { beamFrameFloats } from '../src/rendering/beam-frame'
 import { createExportTransport } from '../src/rendering/export-transport'
 import { buildSceneBvh } from '../src/rendering/scene-bvh'
 import { reference } from './optics-reference'
@@ -28,7 +29,7 @@ export async function checkExportLightTransport(device: GPUDevice, report: (line
     const lens = createFlatLens(device, { columns: 2, rows: 2, sizeX: 1, sizeY: 1, thickness: 0.02 })
     keep(lens.heightBuffer)
     const vp = mat4.scaling([2, -2, 1])
-    const data = new Float32Array(44)
+    const data = new Float32Array(beamFrameFloats)
     const words = new Uint32Array(data.buffer)
     data.set(vp); data.set(mat4.inverse(vp), 16)
     words.set([2, 2], 32)

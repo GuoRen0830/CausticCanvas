@@ -92,6 +92,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
   const roomMaterials = element('room-materials', 'input')
   const lightPaths = element('light-paths', 'input')
   const beamWidth = element('beam-width', 'input'), beamDensity = element('beam-density', 'input')
+  const fillStrength = element('fill-strength', 'input'), fillColor = element('fill-color', 'input')
   const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('#view-switch button[data-view]'))
   let currentView: BeamView = 'lit'
   if (sceneSelect.options.length === 1) {
@@ -330,6 +331,16 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     active?.setBeamDensity(beamDensity.valueAsNumber / 100)
     frameLoop?.requestFrame()
   }, events)
+  function updateFill() {
+    const percent = fillStrength.value + '%'
+    fillStrength.title = percent
+    fillStrength.setAttribute('aria-valuetext', percent)
+    active?.setEnvironmentFill(fillStrength.valueAsNumber / 100, fillColor.value)
+    frameLoop?.requestFrame()
+  }
+  updateFill()
+  fillStrength.addEventListener('input', updateFill, events)
+  fillColor.addEventListener('input', updateFill, events)
   for (const button of viewButtons) {
     button.addEventListener('click', () => {
       changeView((button.dataset.view === 'debug' ? beamSelect.value : button.dataset.view) as BeamView)
@@ -506,6 +517,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
         candidate.setLightPathsVisible(lightPaths.checked)
         candidate.setBeamWidth(beamWidth.valueAsNumber / 100)
         candidate.setBeamDensity(beamDensity.valueAsNumber / 100)
+        candidate.setEnvironmentFill(fillStrength.valueAsNumber / 100, fillColor.value)
         // Include G-buffer allocation and first-hit splatting in the same validation scope.
         device.queue.submit([drawSceneFrame(candidate, 0, 'lit').commands])
         await device.queue.onSubmittedWorkDone()
