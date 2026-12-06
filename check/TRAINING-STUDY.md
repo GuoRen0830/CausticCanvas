@@ -1,11 +1,11 @@
 # 场景训练调参记录（2026-11-16）
 
-> Historical measurements below used the retired box benchmark. The current study page measures the bundled skatepark and reports illuminated model and scene fractions.
+> 以下历史数据来自旧版箱体基准场景。当前实验页默认加载 Smuggler’s Cove。
 
 
 实验页：`/check/training-study.html`。查询串可覆盖 `config.optimizer` 的任一字段，另有
 `grid`（每边顶点数，默认 33）、`every`（检查点间隔）、`timing`（用 timestamp-query 平均的步数）。
-每个检查点输出笔画内能量占比（与 `?stroke` 门槛同一口径）、透镜形状指标
+默认目标为水平笔画，`?target=face` 切换到人脸。每个检查点分别统计模型和全场景落入目标的能量占比，并输出透镜形状指标
 （`src/optimization/lens-metrics.ts`）和 Adam 诊断。
 
 形状指标：`lapRms` 是拉普拉斯 RMS（1/m，和网格无关）；`rippleRms` 是拉普拉斯减去四邻域均值后的 RMS，

@@ -589,7 +589,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     importButton.disabled = folderButton.disabled = sceneSelect.disabled = true
     const preset = typeof source === 'string' ? bundledScenes[source] : undefined
     const name = typeof source === 'string' ? bundledScenes[source].name : source.name
-    const roomCamera = preset && 'roomCamera' in preset ? preset.roomCamera : undefined
+    const roomCamera = preset?.roomCamera
     sceneStatus.title = ''
     sceneStatus.textContent = newPlacement ? 'Turning light…' : `Loading ${name}…`
     let candidate: SceneSession | undefined
