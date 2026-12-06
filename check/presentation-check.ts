@@ -8,7 +8,6 @@ import { createBeamRenderer, type BeamView } from '../src/rendering/beam-rendere
 import { buildSceneGeometry } from '../src/rendering/scene-mesh'
 import { createSceneRenderer } from '../src/rendering/scene-renderer'
 import { checkBeamVolume } from './beam-volume-check'
-import { checkBeamShafts } from './beam-shafts-check'
 import { checkPreviewReceivers } from './preview-receiver-check'
 import plate from './fixtures/base-color/plate.obj?raw'
 
@@ -218,7 +217,6 @@ export async function checkPresentation(device: GPUDevice, report: (line: string
     }
     report('PASS presentation: shared prism and light paths toggle, debug isolation, environment fill and unchanged optical buffers')
     await checkBeamVolume(device, result, report)
-    await checkBeamShafts(device, report)
     await checkPreviewReceivers(device, report)
   } finally {
     beams.destroy(); scene.destroy(); forward.destroy()

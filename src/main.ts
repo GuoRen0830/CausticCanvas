@@ -553,16 +553,22 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     events.signal.throwIfAborted()
     const { receiver: fitted, height } = placeObjOnReceiver(asset.mesh, lens, receiver)
     const opticalToWorld = mat4.multiply(mat4.translation([0, fitted.z, 0]), mat4.rotationX(Math.PI / 2))
-    const geometry = buildSceneGeometry(fitted, { mesh: asset.mesh, receiverFloor: source !== 'smugglers-cove' })
+    let geometry = buildSceneGeometry(fitted, { mesh: asset.mesh, receiverFloor: source !== 'smugglers-cove' })
     geometry.materials = asset.materials
+    const framingMesh = geometry.mesh
+    if (source === 'smugglers-cove') {
+      const { extendCoveWater } = await import('./geometry/cove-open-water')
+      geometry = await extendCoveWater(geometry)
+    }
     const framing: CameraFraming = {
       target: [0, height / 2, 0], size: [fitted.sizeX, height, fitted.sizeY],
+      farExtent: source === 'smugglers-cove' ? 16 * Math.max(fitted.sizeX, fitted.sizeY) : undefined,
     }
     const maps = asset.sourceTextures ? {
-      source: asset.sourceTextures, materials: asset.materials,
+      source: asset.sourceTextures, materials: geometry.materials!,
       missing: asset.sourceTextures.missing, upgrades: asset.sourceTextures.upgrades,
     } : undefined
-    return { rig: createProjectorRig(geometry, fitted, opticalToWorld), fitted, framing, maps, artwork, warnings: asset.warnings }
+    return { rig: createProjectorRig(geometry, fitted, opticalToWorld, framingMesh), fitted, framing, maps, artwork, warnings: asset.warnings }
   }
 
   async function loadScene(source: BundledScene | File, files: File[] = [], view: BeamView = 'lit',
@@ -583,7 +589,7 @@ async function main(lifetime: AbortController, recovery?: SessionRecovery) {
     importButton.disabled = folderButton.disabled = sceneSelect.disabled = true
     const preset = typeof source === 'string' ? bundledScenes[source] : undefined
     const name = typeof source === 'string' ? bundledScenes[source].name : source.name
-    const roomCamera = preset && 'roomCamera' in preset ? preset.roomCamera : undefined
+    const roomCamera = preset?.roomCamera
     sceneStatus.title = ''
     sceneStatus.textContent = newPlacement ? 'Turning light…' : `Loading ${name}…`
     let candidate: SceneSession | undefined

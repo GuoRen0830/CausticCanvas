@@ -47,16 +47,18 @@ function transformStream(stream: Float32Array, stride: number, offset: number, m
   }
 }
 
-export function createProjectorRig(geometry: SceneGeometry, receiver: ReceiverPlane, opticalToWorld: Mat4) {
+export function createProjectorRig(geometry: SceneGeometry, receiver: ReceiverPlane, opticalToWorld: Mat4,
+  framingMesh = geometry.mesh) {
   const top: ProjectorPose = { opticalToWorld, receiver }
   const worldToTop = mat4.inverse(opticalToWorld)
   const { mesh } = geometry
-  const v = mesh.vertices
+  const v = framingMesh.vertices
   const resolution = Math.max(receiver.width, receiver.height)
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
   const throwRatio = sceneThrowPerRadius()
   const thickness = config.sceneApertureFraction * config.lens.thickness
   let initialDeficit = 0
+  // A distant surround can receive light without guiding the framing of the projector.
   for (let i = 0; i < v.length; i += sceneVertexStride) {
     for (let k = 0; k < 3; k++) {
       lo[k] = Math.min(lo[k], v[i + k])

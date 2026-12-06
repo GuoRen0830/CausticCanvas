@@ -8,6 +8,7 @@ export interface CameraFraming {
   azimuth?: number
   elevation?: number
   lampTop?: { y: number; width: number; depth: number }
+  farExtent?: number
 }
 
 export interface CameraPose {
@@ -298,7 +299,7 @@ export function createFreeCamera(
         homeEye.set(position)
         mat4.lookAt(homeEye, options.target, [0, 1, 0], view)
       }
-      mat4.perspective(verticalFov, aspect, near, distance + sceneSpan * 2, projection)
+      mat4.perspective(verticalFov, aspect, near, distance + Math.max(sceneSpan * 2, options.farExtent ?? 0), projection)
       projection[9] = options.lampTop ? 0.14 : 0
       // Borrowed matrix, reused on the next update.
       return mat4.multiply(projection, view, viewProjection)
