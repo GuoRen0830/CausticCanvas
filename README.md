@@ -7,9 +7,9 @@
   <a href="#run-locally">Run locally</a>
 </p>
 
-![Time-lapse of two koi painted in warm light, recolored in blue and green, and viewed from above the harbor](docs/media/koi-warm-to-cool.gif)
+![Two koi take shape beside a boat in Smuggler's Cove as golden light beams turn blue and violet](docs/media/koi-warm-to-cool.gif)
 
-<p align="center"><em>Editor time-lapse · Painting the koi in amber, then brushing in jade and violet with the same lens.</em></p>
+<p align="center"><em>30-second demo · Painting koi with light, then shifting the harbor from warm to cool.</em></p>
 
 ## Gallery
 
